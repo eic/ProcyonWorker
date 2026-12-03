@@ -180,7 +180,7 @@ always writes `enabled = true`. Use `workers edit` for those.
 | Action | What it does |
 | --- | --- |
 | _(none)_ | Same as `status` |
-| `status [--json] [--watch]` | Desired and actual state, plus a hint when a worker still runs older code than the one installed (see [upgrading](#upgrading)). Exits nonzero if the manager is offline or a wanted worker is not alive |
+| `status [--json] [--watch]` | Desired and actual state, plus a hint when a newer release is on PyPI or a worker still runs older code (see [upgrading](#upgrading)). Exits nonzero if the manager is offline or a wanted worker is not alive |
 | `apply [--check]` | Validate the TOML schema and manager-level rules, then reconcile. `--check` validates only |
 | `add [ID] [flags]` | Append an enabled definition and reconcile |
 | `enable ID` / `disable ID` | Persist desired running or stopped state |
@@ -296,18 +296,39 @@ setting out gradually instead, put it in each worker's `env` table.
 
 ## Upgrading
 
-This fork publishes no releases; you install it from its repository and upgrade
-it the same way, when you choose to:
+**No release has been published yet.** Until one is, you install the worker from
+its repository and upgrade it the same way, when you choose to:
 
 ```bash
 uv tool install --force git+https://github.com/eic/ProcyonWorker
 procyon workers restart --all --after-round
 ```
 
-Nothing checks for a newer version and nothing is ever installed for you: an
-upgrade changes the code that decides when the workers spend, so it stays your
-call. (The upstream worker asks PyPI for a newer release; that lookup is removed
-here, where there is no release to find.)
+`workers status` and the dashboard check PyPI for a newer `procyon-worker` at
+most once a day (a failed lookup is retried after six hours) and, when one is
+out, say so, for example:
+
+```text
+update:  procyon-worker 0.17.0 is available (installed 0.16.0): upgrade with
+         `uv tool upgrade procyon-worker`, then
+         `procyon workers restart --all --after-round`
+```
+
+Before the first release PyPI answers 404 for the project. That is a failed
+lookup like any other: it is cached, asked again six hours later, and shows no
+notice, so today the line never appears.
+
+The command matches how this copy was installed: `uv tool upgrade`,
+`pipx upgrade`, or pip. An install from the repository is moved onto the
+release: `uv tool install --force procyon-worker` under `uv tool`,
+`pipx install --force procyon-worker` under pipx (their `upgrade` would only
+re-read the repository, and a tool environment has no pip), and
+`pip install -U` otherwise. An editable checkout is told to update the checkout
+instead. Only final releases are suggested. Nothing is ever installed for you:
+an upgrade changes the code that decides when the workers spend, so it stays
+your call. `PROCYON_NO_UPDATE_CHECK=1` turns the check off; a source tree that
+is not installed (`./procyon` from a clone) is never checked. The name asked
+about is always `procyon-worker`; the PyPI project `procyon` is somebody else's.
 
 Upgrading the package does not touch running workers: each keeps the code it
 started with. Every worker records the version it launched on, and until it
@@ -324,10 +345,11 @@ no installed version and is never marked.
 Every worker id namespaces its state, checkout, review store, and logs. Workers
 coordinate through GitHub rather than sharing local mutable state,
 so several workers can use one host without sharing a checkout. A maintenance
-branch claim lives in the PR head repository, where the worker that can update
-the branch can also maintain its lease; an authoring agent's claim on its target
-goes to the canonical repository by default, where it is a no-op without push
-access (see [the claim namespace](reference.md#the-claim-namespace)). Review markers, claims, and compare-and-swap
+branch claim, like the bump claim, lives in the worker's claim namespace: the
+shared `eic/procyon-claims` once the account has push access there, its own fork
+until then. An authoring agent's claim on its target goes to the canonical
+repository by default, where it is a no-op without push access (see
+[the claim namespace](reference.md#the-claim-namespace)). Review markers, claims, and compare-and-swap
 push and PR helpers keep workers from overwriting one another when they select
 the same target.
 
@@ -343,9 +365,13 @@ the host shares. Apptainer keeps its cache where `APPTAINER_CACHEDIR` says, whic
 a worker sets from `PROCYON_APPTAINER_CACHEDIR`; left unset, Apptainer's default
 is under `$HOME`, as is rootless Podman's image store, so on Linux each isolated
 worker would fetch, and for Apptainer convert, its own copy of every image. For
-Apptainer, point all workers at one directory to avoid that. Whether several
-workers can safely fill one Apptainer cache at the same moment has not been
-tried here, and neither has Podman under a private `$HOME`.
+Apptainer, point all workers at one directory to avoid that. Where the plan's
+image is on CVMFS and is the pinned one, Apptainer runs that copy and builds
+nothing, so there is nothing per worker to keep; see
+[where analyses run](reference.md#where-analyses-run) and
+`PROCYON_IMAGE_SOURCE`. Whether several workers can safely fill one Apptainer
+cache at the same moment has not been tried here, and neither has Podman under a
+private `$HOME`.
 
 On macOS, `$HOME` stays unchanged because both Claude Code and GitHub CLI use the
 login Keychain. `procyon` redirects `$CLAUDE_CONFIG_DIR` and `$CODEX_HOME`, which

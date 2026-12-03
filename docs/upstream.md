@@ -18,7 +18,7 @@ tree in the second commit of this repository.
 | Upstream | Here |
 | --- | --- |
 | package `epsiloneridani_worker`, command `epsiloneridani` | package `procyon_worker`, command `procyon` |
-| distribution `epsiloneridani` on PyPI | distribution `procyon-worker`, installed from this repository |
+| distribution `epsiloneridani` on PyPI | distribution `procyon-worker` on PyPI, where **no release has been published yet**; until one is, it is installed from this repository. `procyon` on PyPI is somebody else's project. |
 | environment prefix `EPSILONERIDANI_` | `PROCYON_` |
 | `eic/EpsilonEridani` | `eic/Procyon` |
 | `eic/EpsilonEridaniRoadmaps`, directory `EpsilonEridaniRoadmap/` | `eic/ProcyonAnalyses`, directory `ProcyonAnalyses/` |
@@ -155,15 +155,19 @@ how it runs:
 | `PROCYON_APPTAINER_CACHEDIR` | Where Apptainer keeps images; exported as `APPTAINER_CACHEDIR`. On a cluster this must be on a filesystem the compute nodes see. Default: Apptainer's own. |
 | `PROCYON_SNAKEMAKE_PROFILE` | A Snakemake profile directory used for every run, for example one that submits jobs through Slurm. Default: none; jobs run where the round runs. |
 | `PROCYON_SLURM_ACCOUNT`, `PROCYON_SLURM_PARTITION` | The Slurm account and partition for runs submitted through Snakemake's Slurm executor. |
+| `PROCYON_IMAGE_SOURCE` | Under Apptainer only, where the plan's image comes from: `auto` (the default), `cvmfs` or `registry`. `auto` uses the unpacked copy under `/cvmfs/singularity.opensciencegrid.org` when it is there and carries the digest the plan pins, and builds from the registry by digest otherwise; `cvmfs` requires that copy; `registry` never uses it. |
 
-`scripts/run_analysis.py` reads these five names from its environment as the defaults of its
-`--runtime`, `--profile`, `--slurm-account` and `--slurm-partition` options. The worker leaves the
-ones that are set in the agent's environment, adds `APPTAINER_CACHEDIR`, and passes no flag itself.
-It refuses a code-writing round when no runtime is found, and any value of
-`PROCYON_CONTAINER_RUNTIME` other than the four above. A runtime named explicitly but not on `PATH`
-is reported by `procyon doctor` and not refused. `procyon doctor` also reports the Apptainer cache
-directory and whether `sbatch` is on `PATH`. The worker itself starts no container, submits no job
-and holds no cluster credentials.
+`scripts/run_analysis.py` reads these six names from its environment as the defaults of its
+`--runtime`, `--profile`, `--slurm-account`, `--slurm-partition` and `--image-source` options. The
+worker leaves the ones that are set in the agent's environment, adds `APPTAINER_CACHEDIR`, and
+passes no flag itself. It refuses a code-writing round when no runtime is found, any value of
+`PROCYON_CONTAINER_RUNTIME` other than the four above, and any value of `PROCYON_IMAGE_SOURCE` other
+than the three above. A runtime named explicitly but not on `PATH` is reported by `procyon doctor`
+and not refused. `procyon doctor` also reports the Apptainer cache directory, whether
+`/cvmfs/singularity.opensciencegrid.org` is readable (informational: without it Apptainer builds
+from the registry, about 14 GB and twelve minutes the first time), and whether `sbatch` is on
+`PATH`. The worker itself starts no container, submits no job, holds no cluster credentials and
+does not look at an image or its digest: choosing and verifying the CVMFS copy is the script's work.
 
 Everything in the upstream worker that manages Lake state is removed: `build_caches.py`,
 `scripts/share-build-caches`, `PROCYON_LAKE_ROOT`, `PROCYON_BUILD_PREFIX` and the `__BUILD__`
@@ -226,19 +230,44 @@ They do no harm; they also do nothing.
 | Tends bot-authored PRs on the canonical repository when it can push there | No bot authors PRs. |
 | Leaves merging, closing and de-duplicating to CI | Procyon has no auto-merge; a human merges. |
 | Reviews every new head with no round cap of its own, leaving a PR that never converges to CI's housekeeping | Nothing closes such a PR. It is bounded by the per-head fix budget and the engine's daily round cap (12), and goes round until a human closes it. |
-| Accepts an invitation to `eic/procyon-claims` | The repository does not exist. |
+| Accepts a pending collaborator invitation to `eic/procyon-claims`, and to nothing else | Nothing sends one automatically. Upstream's `claims-access` workflow invites an author on a merged PR; here a maintainer grants access by hand, and the worker accepts that invitation when it next looks. |
 | Files a `Review stuck: PR #<n>` issue in the code repository after three review errors | Works as upstream; `AGENTS.md` of the code repo does not mention it. |
 
 ## Not available yet
 
 | What | Why |
 | --- | --- |
-| The shared claim namespace `eic/procyon-claims` | The repository does not exist. Workers claim in their own forks, which coordinates one operator's fleet but not two operators. |
-| An agent's own claim on its target | `scripts/claim.sh` defaults to the code repository, as upstream. Without push access there it is a no-op. `COORDINATION.md` puts claims in a separate repository that does not exist yet; an account that could push to `eic/Procyon` would create claim refs in the code repository instead. |
+| Automatic admission to the shared claim namespace | [`eic/procyon-claims`](https://github.com/eic/procyon-claims) exists. There is no `claims-access` workflow and no App, and Actions are meant to stay disabled there: a maintainer grants push access by hand. A worker uses the namespace once its account can push to it and claims in its own fork until then, which coordinates one operator's fleet but not two operators'. |
+| An agent's own claim on its target, in the claims repository | `scripts/claim.sh` defaults to the code repository, as upstream, and the worker does not hand its namespace to claims an agent makes. Without push access to `eic/Procyon` the `author/...` claim is a no-op, whether or not the account can push to `eic/procyon-claims`; an account that could push to `eic/Procyon` would create claim refs in the code repository instead. `COORDINATION.md` puts these claims in the claims repository, so the two disagree; an operator's own `CLAIM_REPO` reaches the agent and decides it. |
 | `--bubble` | See above. |
 | The Docker deployment (`Dockerfile`, `compose.yaml`, `docs/docker.md`) | Built around the Lean toolchain; removed until it is rebuilt around a container runtime. `scripts/oauth_refresh_loop.py`, its token refresher, is kept as a standalone script. |
-| Publishing to PyPI, and the check for a newer release | The `publish` workflow is removed; install from the repository. The upstream worker asks PyPI whether a newer release exists; that lookup is removed, since a name this project does not own on an index is not a source of upgrade advice. The hint that a running worker is older than the installed code is kept. |
+| A release on PyPI | Everything for one is in the tree and nothing has been published; see [Releases](#releases). |
 | `procyon full-run` | See above. |
+
+## Releases
+
+The distribution is `procyon-worker` and its console script is `procyon`. The name was free on PyPI
+when this was written, and `procyon` there belongs to somebody else, so nothing in this tree asks
+about or suggests that name. Publishing is upstream's, renamed: `.github/workflows/publish.yml`
+builds with `uv build` on a `v*` tag and uploads through PyPI's trusted publishing, with no token;
+the version comes from the tag (`hatch-vcs`).
+
+**No release has been published, and the workflow has never run.** Two things need a human: to
+register the trusted publisher on PyPI (project `procyon-worker`, repository `eic/ProcyonWorker`,
+workflow `publish.yml`, no environment), and to push a `v*` tag. Until then the worker is installed
+from this repository, `uv tool install git+https://github.com/eic/ProcyonWorker`.
+
+The check for a newer release (`procyon_worker/update_check.py`, `workers status`, the dashboard,
+`PROCYON_NO_UPDATE_CHECK`) is upstream's, with two differences:
+
+- Before the first release PyPI answers 404 for the project. Upstream's code already treats any
+  failed lookup alike: cached, asked again six hours later, no notice. A test now holds that for
+  the 404 specifically.
+- An install from the repository under `uv tool` or pipx is told to reinstall from the index
+  (`uv tool install --force procyon-worker`, `pipx install --force procyon-worker`). Upstream
+  answers every VCS install with `python -m pip install -U`, which a tool environment cannot run;
+  here the install from the repository is the documented one, so the first notice ever shown
+  reaches exactly those installs.
 
 ## Not verified
 
@@ -251,6 +280,13 @@ They do no harm; they also do nothing.
   hand under Docker, Podman and Apptainer on a GitHub runner; its profile and Slurm mode has never
   run on a cluster.
 - Apptainer under a worker's private `$HOME`, and several workers sharing one Apptainer cache.
+- The image from CVMFS. The code repository reports the CVMFS copy of `26.11.0-stable` verified
+  and run under Apptainer on a GitHub runner. From this worker nothing has used it: the setting is
+  passed through and `procyon doctor` looks at the directory, on a host without CVMFS.
+- The `publish` workflow has never run, the trusted publisher is not registered, and the release
+  lookup has been tested against stubs only: PyPI was not queried while this was written.
+- Access to `eic/procyon-claims`. The fallback for an account without push access, and the
+  acceptance of an invitation, are tested against stubs; no worker has claimed in that repository.
 - Whether the engine's `--local` mode, which fix rounds use before pushing, behaves under an
   agent as it does upstream.
 
@@ -261,6 +297,7 @@ git -C ../EpsilonEridaniWorker format-patch --stdout <old>..<new> | tools/rename
 ```
 
 A change to code that this fork removed or rewrote (the Lean toolchain handling, `lint-repair`,
-`progress`, the prompts, the build signal, the intentions reader, the release lookup) conflicts and
-is resolved by hand or dropped. Record the upstream commit this repository is level with here:
+`progress`, the prompts, the build signal, the intentions reader) conflicts and is resolved by hand
+or dropped. A change to the release lookup applies, except where it touches `install_kind` or
+`upgrade_command`, which have the two extra install kinds described under [Releases](#releases). Record the upstream commit this repository is level with here:
 `0ce6ba42d716644353b3d4009b831663c7bc9189`.

@@ -45,10 +45,11 @@ code-writing prompt ends with it:
 python3 scripts/run_analysis.py <Area>/<AnalysisName> --sample ci
 ```
 
-The worker starts no container, submits no job and holds no cluster credential.
-It does three things: it finds a runtime, refuses a code-writing round when there
-is none, and passes the settings below to the agent's environment, where that
-script reads them as its defaults. A setting that is unset stays unset.
+The worker starts no container, submits no job, holds no cluster credential and
+looks at no image. It does three things: it finds a runtime, refuses a
+code-writing round when there is none, and passes the settings below to the
+agent's environment, where that script reads them as its defaults. A setting
+that is unset stays unset.
 
 | Setting | Meaning |
 | --- | --- |
@@ -56,16 +57,41 @@ script reads them as its defaults. A setting that is unset stays unset.
 | `PROCYON_APPTAINER_CACHEDIR` | Where Apptainer keeps images; also exported as `APPTAINER_CACHEDIR`. On a cluster it must be on a filesystem the compute nodes see. Default: Apptainer's own. |
 | `PROCYON_SNAKEMAKE_PROFILE` | A Snakemake profile directory, passed to each run as `--profile`. Default: none; jobs run where the round runs. |
 | `PROCYON_SLURM_ACCOUNT`, `PROCYON_SLURM_PARTITION` | Passed to each run as `--slurm-account` and `--slurm-partition`, which make it submit jobs through Snakemake's Slurm executor. |
+| `PROCYON_IMAGE_SOURCE` | `auto`, `cvmfs` or `registry`: where Apptainer takes the plan's image from (see below). It matters only under Apptainer. Unset: `auto`, the script's default. Any other value is an error, and a code-writing round is refused. |
 
-`procyon doctor` reports the runtime it found, the image cache directory, and
-whether `sbatch` is on `PATH`.
+Under Apptainer the image can come from two places, and `scripts/run_analysis.py`
+decides between them (`--image-source`, default from `PROCYON_IMAGE_SOURCE`):
+
+- `auto` uses the unpacked copy of the plan's image on CVMFS,
+  `/cvmfs/singularity.opensciencegrid.org/eicweb/eic_xl:<plan tag>` (the mapping
+  is `[container.cvmfs]` in the code repository's `procyon.toml`), when that copy
+  is there **and** is the pinned image: its `.singularity.d/labels.json` must
+  carry an `org.opencontainers.image.base.digest` equal to the digest the plan
+  pins. Then nothing is built. Otherwise it builds the image from the registry
+  by digest, which takes about 14 GB and twelve minutes the first time and is
+  kept in the Apptainer cache.
+- `cvmfs` requires that verified copy and fails without it.
+- `registry` never uses CVMFS.
+
+`procyon doctor` reports the runtime it found, the image cache directory, the
+image source with whether `/cvmfs/singularity.opensciencegrid.org` is readable
+on this host, and whether `sbatch` is on `PATH`. The CVMFS line is informational
+under `auto` and `registry`: without CVMFS, Apptainer builds from the registry.
+Under `cvmfs` an unreadable CVMFS is flagged, because every Apptainer run would
+fail. The worker checks only that the directory is readable; whether the copy of
+a given plan's image is there and carries the pinned digest is the script's
+check, made per run.
 
 What has and has not been run, according to the code repository: the entry point
 has run the `ci` sample under Docker, Podman and Apptainer on a GitHub runner. The
 profile and Slurm mode, which runs Snakemake on the host and each job in
-Apptainer, **has never run on a cluster**, from this worker or by hand. The first
-Apptainer run of an image converts it to an image file of about 14 GB, which took
-about 12 minutes there; give the cache directory that much room. A runtime named
+Apptainer, **has never run on a cluster**, from this worker or by hand. Building
+an image from the registry under Apptainer produced an image file of about 14 GB
+in about 12 minutes there; give the cache directory that much room where CVMFS
+is not used. The CVMFS copy of `26.11.0-stable` carried exactly the pinned
+digest when the code repository's maintainers checked it on a GitHub runner, and
+Apptainer ran it without building anything; the first use of a cold CVMFS cache
+took 9 minutes there. None of this has been run from this worker. A runtime named
 explicitly but missing from `PATH` is flagged by `procyon doctor` and not refused
 by the worker: the round starts, and `scripts/run_analysis.py` fails if it cannot
 find it.
@@ -135,14 +161,27 @@ with an atomic compare-and-swap (see `scripts/claim.sh`). Which repository that
 is decides how far de-duplication reaches, and the worker picks it like this:
 
 1. `$CLAIM_REPO`, verbatim, if you set it.
-2. `eic/procyon-claims`, a shared namespace, if your account can push there.
-   **That repository does not exist**, so this never applies today.
+2. [`eic/procyon-claims`](https://github.com/eic/procyon-claims), the shared
+   namespace, if your account can push there.
 3. Otherwise your own fork, which you can always push to. Then you de-duplicate
    across your own workers, and only those.
 
-So today one operator's workers coordinate with each other and with nobody
-else's. `COORDINATION.md` of the code repository says the same from its side:
-the claims repository is specified, not built. Set `CLAIM_REPO` to pin a
+The shared namespace exists, and push access to it is **granted by hand by a
+maintainer**. Nothing grants it automatically: there is no `claims-access`
+workflow and no App, as upstream has, so a merged pull request does not open it
+for you. Ask a maintainer of `eic/Procyon` for access; until you have it your
+workers claim in your fork, coordinating with each other and with nobody else's.
+`COORDINATION.md` of the code repository says the same from its side.
+
+The worker never asks for access and never invites anyone. Each process looks
+once: it reads the repository's permissions for your account and, if it cannot
+push, reads your pending repository invitations. If one of them is to exactly
+`eic/procyon-claims` it accepts that one (a collaborator grant to an outside
+account arrives as an invitation, which expires unaccepted after seven days) and
+looks again; it touches no other invitation. A repository it cannot see (while
+it is private, to an account without access) reads the same as one it cannot
+push to: two reads, no write, and the fork. `procyon doctor` makes the same
+check and says which namespace this host would use. Set `CLAIM_REPO` to pin a
 namespace of your own, for instance one that two operators agree to share.
 
 The keys the worker itself takes are `branch/<pr>` for work on a PR and
@@ -150,13 +189,19 @@ The keys the worker itself takes are `branch/<pr>` for work on a PR and
 in `COORDINATION.md`.
 
 An authoring agent is also told to claim its target, as
-`author/<Area>/<AnalysisName>/<target-id>`, through `scripts/claim.sh`, whose
-default repository is the code repository itself. Without push access there,
-which is the normal case, that claim is a no-op (the script exits 2 and the
-round goes on). An agent running as an account that can push to `eic/Procyon`
-would create `refs/procyon-claims/*` refs in the code repository, which
-`COORDINATION.md` does not provide for. This is unchanged upstream behaviour and
-has not been exercised here.
+`author/<Area>/<AnalysisName>/<target-id>`, through `scripts/claim.sh`. **That
+claim does not go to the namespace above.** The script's default repository is
+the code repository itself, and the worker hands its own choice of namespace
+only to the push arbiter, not to claims an agent makes; this is upstream's
+behaviour, unchanged. Without push access to `eic/Procyon`, which is the normal
+case, the author claim is a no-op (the script exits 2 and the round goes on),
+with or without access to `eic/procyon-claims`. An agent running as an account
+that can push to `eic/Procyon` would create `refs/procyon-claims/*` refs in the
+code repository. `COORDINATION.md` puts `author/...` claims in the claims
+repository, so here the worker and that document disagree; setting
+`CLAIM_REPO` yourself sends the author claim wherever you name, since the agent
+inherits it. Between two operators' authoring rounds the dedup that works today
+is the target marker in the pull request body.
 
 Claims are cooperative and fail-open. Honouring one only avoids duplicate work;
 the guarantee that two workers cannot clobber each other's branch is the
@@ -320,6 +365,7 @@ Flags win over these. Most are tuning knobs with sane defaults.
 | `PROCYON_CLAUDE_CONFIG_DIR` | _(unset)_ | Default for `--claude-config-dir`. |
 | `CLAUDE_REFRESH_SKEW_S` | `ROUND_TIMEOUT` + 1800 | How long before expiry `--auto-refresh` renews the Claude access token (seconds). |
 | `PROCYON_CLAUDE_NO_WEEKLY_CAP` | _(unset)_ | `1` is the same as `--claude-no-weekly-cap`. |
+| `PROCYON_NO_UPDATE_CHECK` | _(unset)_ | `1` stops `workers status` and the dashboard from checking PyPI for a newer release. See [upgrading](workers.md#upgrading). |
 | `PROCYON_CLAUDE_WEEKLY_SCOPE` | _(unset)_ | Model-scoped weekly cap (e.g. `Fable`) to pace the weekly window on instead of the overall weekly. See [quota and pacing](quota.md#a-model-with-its-own-weekly-budget-procyon_claude_weekly_scope). |
 | `PROCYON_GEMINI_NO_RENEW` | _(unset)_ | `1` stops the pacer from running `agy models` to renew an expired Gemini (Antigravity) access token. See [quota and pacing](quota.md#keeping-the-gemini-token-alive). |
 | `PROCYON_PACE` | _(unset)_ | Pacing curve for `--pace` (`time%:budget%` points); unset = `60:40`. |
@@ -348,7 +394,7 @@ Flags win over these. Most are tuning knobs with sane defaults.
 | `PROCYON_PI` | `pi` on `PATH`, else beside the worker's interpreter | The `pi` executable for `--agent local`. |
 | `PROCYON_LOCAL_CONTEXT` / `PROCYON_LOCAL_MAX_TOKENS` | the server's `max_model_len` (else `32768`) / a quarter of the window, at most `16384` | Context window and output limit declared to pi for the local model. By default the window is read from the server each round. |
 | `PROCYON_REVIEW_ENGINE_DIR` | — | Use a local `procyon-review` checkout instead of fetching the engine from `eic/ProcyonReview`. |
-| `PROCYON_CONTAINER_RUNTIME`, `PROCYON_APPTAINER_CACHEDIR`, `PROCYON_SNAKEMAKE_PROFILE`, `PROCYON_SLURM_ACCOUNT`, `PROCYON_SLURM_PARTITION` | _(unset)_ | How an analysis runs; see [where analyses run](#where-analyses-run). |
+| `PROCYON_CONTAINER_RUNTIME`, `PROCYON_APPTAINER_CACHEDIR`, `PROCYON_SNAKEMAKE_PROFILE`, `PROCYON_SLURM_ACCOUNT`, `PROCYON_SLURM_PARTITION`, `PROCYON_IMAGE_SOURCE` | _(unset)_ | How an analysis runs; see [where analyses run](#where-analyses-run). |
 | `PROCYON_PLANS_PIN_TTL` | `600` | How long the survey reuses its reading of the plans pin (seconds); see [the plans pin](#the-plans-pin). |
 | `PROCYON_OPEN_PR_PAGE` | `100` | Pull requests per page of the open-PR query. That query asks for each head's checks; lower this if GitHub rejects it as too costly. |
 | `PROCYON_SANDBOX` | _(unset)_ | Upstream's switch for the Bubble sandbox. `bubble` is refused, like `--bubble`. |
@@ -368,7 +414,7 @@ Flags win over these. Most are tuning knobs with sane defaults.
 | `PROCYON_GH_MIN_BUDGET` | `200` | GitHub requests (REST core and GraphQL) the loop requires before launching a round; below it on either bucket, the loop waits for the hourly reset. |
 | `PROCYON_GH_INROUND_WAIT` | `900` | Cap on how long a single `gh` call waits in place for a secondary rate limit to clear (seconds). Primary limits return immediately so the loop can wait for them before another round. |
 | `PROCYON_META_TTL` | `120` | How long a cached scoreboard stays fresh (seconds). |
-| `CLAIM_REPO` | automatic | The repository holding this worker's cooperative claim leases. Without an override it is your own fork (the shared namespace `eic/procyon-claims` does not exist). See [the claim namespace](#the-claim-namespace). |
+| `CLAIM_REPO` | automatic | The repository holding this worker's cooperative claim leases. Without an override it is the shared namespace `eic/procyon-claims` once your account has push access there, which a maintainer grants by hand, and your own fork until then. See [the claim namespace](#the-claim-namespace). |
 | `CLAIM_TTL` / `CLAIM_HEARTBEAT` | `1500` / `300` | Branch-claim lease TTL and heartbeat interval (seconds). |
 
 Worker configuration paths (`PROCYON_WORKERS_CONFIG`, `PROCYON_CONFIG_HOME`,

@@ -32,8 +32,10 @@ enough.) Set `PROCYON_FORK=<owner>/<repo>` to use an existing fork instead.
 Run as many workers as you like: they take a lease on each job so two of them
 never fix the same PR or open the same bump, and that needs no setup and no
 write access either. The leases live in your fork, so they coordinate your own
-workers. Two operators' fleets do not see each other's leases: Procyon has no
-shared claims repository yet. See
+workers. Two operators' fleets see each other's leases only in the shared
+namespace, [eic/procyon-claims](https://github.com/eic/procyon-claims): a worker
+uses it once its account has push access there, which a maintainer grants by
+hand, and claims in its fork until then. See
 [the claim namespace](docs/reference.md#the-claim-namespace).
 
 Nothing here merges a pull request. Procyon has no auto-merge; a human merges.
@@ -55,14 +57,27 @@ the host also needs a container runtime: `apptainer`, `docker` or `podman`. The
 worker uses the first of those on `PATH`, or the one `PROCYON_CONTAINER_RUNTIME`
 names, and refuses a code-writing round when there is none. See
 [where analyses run](docs/reference.md#where-analyses-run) for that and for the
-Apptainer cache and Slurm settings. The OpenRouter agents need an exported
+Apptainer cache and Slurm settings. Under Apptainer the image comes from CVMFS
+when `/cvmfs/singularity.opensciencegrid.org` holds the copy the plan pins, and
+is built from the registry otherwise (about 14 GB and twelve minutes, once);
+`PROCYON_IMAGE_SOURCE=auto|cvmfs|registry` chooses, and `procyon doctor` says
+whether CVMFS is readable. The OpenRouter agents need an exported
 `OPENROUTER_API_KEY` instead of a login, plus the `pi` runner.
 
-Install it as a tool, no clone needed:
+Install it as a tool, no clone needed. **No release has been published yet**, so
+for now the install is from the repository:
 
 ```bash
 uv tool install git+https://github.com/eic/ProcyonWorker
+```
 
+Once a release exists the install is `uv tool install procyon-worker` (the
+distribution is `procyon-worker`; the command it installs is `procyon`, and the
+PyPI project named `procyon` is somebody else's). Publishing needs a human, once:
+register the PyPI trusted publisher (project `procyon-worker`, repository
+`eic/ProcyonWorker`, workflow `publish.yml`) and push a `v*` tag. Then:
+
+```bash
 procyon doctor                     # report the tools and credentials this host can use
 procyon                            # the dashboard: see the available work, launch it
 procyon status                     # the same survey, non-interactive (--json for scripts)
