@@ -27,18 +27,17 @@ import threading
 import time
 from pathlib import Path
 
+from . import runtime
 from .agents import (
     BUBBLE_MIN_VERSION,
     BUBBLE_REPO,
     KIRO_BUBBLE_MIN_VERSION,
     bubble_cmd_is_disposable,
     bubble_supports_allow_push,
-    bubble_supports_lake_cache_service,
     bubble_version_meets_minimum,
     ensure_fork_proxy_current,
     installed_bubble_version,
     isolate_home,
-    procyon_cache_unreachable_reason,
     resolve_authoring_profile,
     run_in_bubble,
     use_worker_claude_login,
@@ -1022,8 +1021,8 @@ def _have(tool: str) -> bool:
 
 
 def cmd_doctor(args) -> int:
-    """Report what the environment can do. The review engine is fetched on demand; a stable Bubble
-    install is required only for real ``--bubble`` rounds."""
+    """Report what the environment can do. The review engine is fetched on demand; where analyses
+    run (container runtime, Apptainer cache, Slurm) is reported by procyon_worker.runtime."""
     cfg = Config.resolve(getattr(args, "worker_id", None))
     rows: list[tuple[str, bool, str]] = []
     rows.append(("gh", _have("gh"), "required"))
@@ -1044,9 +1043,7 @@ def cmd_doctor(args) -> int:
         else:
             note = f"your fork — de-duplicates within your fleet; {CLAIMS} opens on your first merged PR"
         rows.append(("claims", True, note))
-    rows.append(("bubble", _have("bubble"), "stable install required for real --bubble rounds"))
-    rows.append(("incus", _have("incus"), "bubble's container runtime — only needed for --bubble"))
-    rows.append(("lake", _have("lake"), "host authoring (the default) builds with it"))
+    rows.extend(runtime.doctor_rows())
     rows.append(("pi", _have("pi"), "for --agent deepseek/minimax"))
     rows.append(("kiro-cli", _have("kiro-cli"), "for --agent kiro"))
     rows.append(("agy", _have("agy"), "for --agent gemini"))
@@ -1106,15 +1103,12 @@ def preflight(cfg: Config, opts: RoundOpts) -> None:
     for t in ("gh", "git", "uvx"):
         if not _have(t):
             raise Die(f"preflight: missing '{t}' on PATH")
-    # Only authoring/fixing stages build with lake on the host; review runs the fetched-on-demand review
-    # engine and never compiles (same reason it's excluded from the fork preflight below). Excluding it
-    # keeps a host-default `--only review` worker from being falsely blocked on a machine with no toolchain.
-    needs_host_build = any((not _bubble(s, opts)) for s in WORK_TASKS if want(opts.only, s) and s != "review")
-    if needs_host_build and not _have("lake") and not opts.dry_run:
-        raise Die(
-            "preflight: host authoring (the default) needs an elan/lake toolchain on PATH "
-            "(or pass --bubble to build inside the sandbox instead)"
-        )
+    # Only authoring/fixing stages run an analysis on the host; review runs the fetched-on-demand review
+    # engine and starts no container (same reason it's excluded from the fork preflight below). Excluding
+    # it keeps a host `--only review` worker from being falsely blocked on a machine with no runtime.
+    needs_host_run = any((not _bubble(s, opts)) for s in WORK_TASKS if want(opts.only, s) and s != "review")
+    if needs_host_run and not opts.dry_run:
+        runtime.require_runtime()
     # bubble (the --bubble sandbox) runs each model on untrusted PR content inside an Incus container.
     # Without Incus, bubble fails deep in the round with a terse "Incus is required but not installed";
     # catch it here with a pointer to the two ways out.
@@ -1145,8 +1139,7 @@ def preflight(cfg: Config, opts: RoundOpts) -> None:
             found = bubble_version or "unreadable"
             raise Die(
                 f"preflight: --bubble needs Bubble {minimum} or newer; found {found}. "
-                "Older versions do not fail closed when a requested Lake cache service cannot be "
-                "configured. Update the stable install with\n"
+                "Update the stable install with\n"
                 f"    uv tool install --force {BUBBLE_REPO}\n"
                 "  or point $PROCYON_BUBBLE at an updated stable executable, then re-run."
             )
@@ -1159,28 +1152,6 @@ def preflight(cfg: Config, opts: RoundOpts) -> None:
             "(needs kim-em/bubble#320). Install or update Bubble from kim-em/bubble, then re-run "
             "(override the executable with $PROCYON_BUBBLE)."
         )
-    # Work-agent bubble rounds warm both Mathlib's cache and Procyon's public Lake artifact cache before
-    # launching the model. Require Bubble's host-global download proxy rather than exposing the cache's
-    # public R2 domain directly to the container.
-    if uses_fork and not opts.dry_run and not bubble_supports_lake_cache_service():
-        raise Die(
-            "preflight: this bubble is too old for Procyon's Lake artifact cache — it has no "
-            "`--lake-cache-service`. Install or update Bubble from kim-em/bubble, then re-run "
-            "(override the executable with $PROCYON_BUBBLE)."
-        )
-    # Having the capability is not the same as the cache being readable through it. Check the endpoint
-    # itself, because the round's own fallback is to build Procyon from source and carry on: a dead
-    # cache costs an hour per round and never fails anything, so nothing else would ever report it.
-    if uses_fork and not opts.dry_run:
-        unreachable = procyon_cache_unreachable_reason()
-        if unreachable:
-            raise Die(
-                f"preflight: Procyon's public Lake artifact cache is not readable: {unreachable}. "
-                "Every work round would rebuild the library from source instead. Check the bucket's "
-                "public access and that PROCYON_CACHE_ARTIFACT_ENDPOINT and "
-                "PROCYON_CACHE_REVISION_ENDPOINT still match the LAKE_CACHE_*_ENDPOINT_PUBLIC "
-                "repository variables on eic/Procyon, then re-run."
-            )
     # The CLI may advertise --allow-push while an older live daemon keeps rejecting fork pushes (403).
     # Require a reachable endpoint that advertises the capability, and refresh it safely when needed.
     # Fork-pushing rounds only (a stale daemon must not block review).

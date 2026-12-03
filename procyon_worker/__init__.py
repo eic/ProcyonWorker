@@ -35,6 +35,7 @@ from . import (
     quota,
     review_state,
     round,
+    runtime,  # noqa: F401 — a submodule attribute like oauth: small, and reached as procyon_worker.runtime
     runtime_status,
     survey,
     transcript,

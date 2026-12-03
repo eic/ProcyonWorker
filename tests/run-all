@@ -51,6 +51,7 @@ RUN_STDLIB=(
   claim_worker_id.py
   codex_account.py
   codex_fallback.py
+  container_runtime.py
   contest_claim.py
   dispatch_revalidation.py
   fix_diagnostic.py
@@ -64,7 +65,6 @@ RUN_STDLIB=(
   isolate_home_macos.py
   isolate_home_paths.py
   kiro.py
-  lake_root.py
   ledger_blocking.py
   local_agent.py
   loop_sigterm.py
@@ -75,7 +75,6 @@ RUN_STDLIB=(
   open_pr_pages.py
   pace_curve.py
   pr_targeting.py
-  preflight_review_lake.py
   prompt_wrapper_paths.py
   provider_usage.py
   quota_auto_refresh.py
@@ -109,15 +108,11 @@ RUN_STDLIB=(
   analysis_claims.py
   round_file_changes.py
   round_group_sweep.py
-  build_efficiency.py
-  build_prefix.py
-  bump_triage.py
   fix_context.py
   rubric_bundle.py
   safe_exists.py
   salvage_interrupted_round.py
   scoreboard_trust.py
-  shared_build_caches.py
   source_argument.py
   spread_candidates.py
   ssl_cert_file.py

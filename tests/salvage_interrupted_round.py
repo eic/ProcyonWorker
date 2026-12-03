@@ -64,12 +64,12 @@ try:
     origin = root / "origin.git"
     seed = root / "seed"
     subprocess.run(["git", "init", "-q", "-b", "main", str(seed)], check=True)
-    (seed / "A.lean").write_text("theorem a : True := trivial\n")
-    (seed / ".gitignore").write_text(".lake/\n")
+    (seed / "a.py").write_text("a = 1\n")
+    (seed / ".gitignore").write_text("/results/\n")
     git(seed, "add", "-A")
     git(seed, "commit", "-qm", "main")
     git(seed, "checkout", "-qb", "pr-branch")
-    (seed / "A.lean").write_text("theorem a : True := trivial\ntheorem b : True := trivial\n")
+    (seed / "a.py").write_text("a = 1\nb = 2\n")
     git(seed, "commit", "-qam", "the PR")
     subprocess.run(["git", "clone", "-q", "--bare", str(seed), str(origin)], check=True)
     pr_head = git(seed, "rev-parse", "HEAD")
@@ -90,7 +90,7 @@ try:
     def reset_like_next_round(cfg):
         salvage.capture(cfg)
         git(cfg.checkout, "checkout", "-q", "-f", "-B", "main", "origin/main")
-        git(cfg.checkout, "clean", "-fdxq", "-e", ".lake")
+        git(cfg.checkout, "clean", "-fdxq")
 
     kw = {"owner": "eic", "repo": "Procyon", "pr": 7}
     w27, w28 = worker("worker27"), worker("worker28")
@@ -99,7 +99,7 @@ try:
     print("1) a round that exited 0")
     base = take_pr(w27)
     salvage.note_start(w27, stage="fix", base=base, **kw)
-    (w27.checkout / "A.lean").write_text("theorem a : True := trivial\n-- kept local on purpose\n")
+    (w27.checkout / "a.py").write_text("a = 1\n# kept local on purpose\n")
     git(w27.checkout, "commit", "-qam", "local only")
     salvage.note_end(w27, 0)
     reset_like_next_round(w27)
@@ -110,12 +110,12 @@ try:
     base = take_pr(w27)
     check("the round starts from the PR head", base, pr_head)
     salvage.note_start(w27, stage="fix", base=base, **kw)
-    (w27.checkout / "A.lean").write_text("theorem a : True := trivial\ntheorem b' : True := trivial\n")
+    (w27.checkout / "a.py").write_text("a = 1\nb_ = 2\n")
     git(w27.checkout, "commit", "-qam", "fix: address the naming finding")
-    (w27.checkout / "B.lean").write_text("theorem c : True := trivial\n")  # an untracked new file
-    (w27.checkout / "A.lean").write_text("theorem a : True := trivial\ntheorem b' : True := by trivial\n")
-    (w27.checkout / ".lake").mkdir()
-    (w27.checkout / ".lake" / "big.olean").write_text("build output")
+    (w27.checkout / "b.py").write_text("c = 3\n")  # an untracked new file
+    (w27.checkout / "a.py").write_text("a = 1\nb_ = 2  # edited\n")
+    (w27.checkout / "results").mkdir()
+    (w27.checkout / "results" / "big.root").write_text("run output")
     # no note_end: the round was torn down by the timeout
     reset_like_next_round(w27)
     check("the work is bundled", bundle.exists(), True)
@@ -138,10 +138,10 @@ try:
     check(
         "the edits are back as edits",
         sorted(x.strip() for x in git(w28.checkout, "status", "--porcelain").splitlines()),
-        ["?? B.lean", "M A.lean"],
+        ["?? b.py", "M a.py"],
     )
-    check("...with their content", (w28.checkout / "A.lean").read_text().endswith("by trivial\n"), True)
-    check(".lake was never bundled", (w28.checkout / ".lake").exists(), False)
+    check("...with their content", (w28.checkout / "a.py").read_text().endswith("# edited\n"), True)
+    check("results/ was never bundled", (w28.checkout / "results").exists(), False)
     check("the salvage is consumed", bundle.exists(), False)
     check("...and kept for reference", any((root / "salvage" / "restored").glob("*.bundle")), True)
     check("a second restore finds nothing", salvage.restore(w28, w28.checkout, head=head, **kw), None)
@@ -150,12 +150,12 @@ try:
     git(w28.checkout, "checkout", "-q", "-f", "-B", "main", "origin/main")
     base = take_pr(w27)
     salvage.note_start(w27, stage="fix-ci", base=base, **kw)
-    (w27.checkout / "A.lean").write_text("theorem a : True := trivial\n-- wip\n")
+    (w27.checkout / "a.py").write_text("a = 1\n# wip\n")
     git(w27.checkout, "commit", "-qam", "wip")
     salvage.note_end(w27, 1)  # exited 1: the 5-hour limit
     reset_like_next_round(w27)
     check("captured", bundle.exists(), True)
-    (seed / "A.lean").write_text("theorem a : True := trivial\ntheorem b : True := rfl.mpr trivial\n")
+    (seed / "a.py").write_text("a = 1\nb = 3\n")
     git(seed, "commit", "-qam", "someone else pushed")
     git(seed, "push", "-q", str(origin), "pr-branch")
     head = take_pr(w28)
@@ -167,23 +167,23 @@ try:
     base = take_pr(w27)
     salvage.note_start(w27, stage="fix", base=base, **kw)
     git(w27.checkout, "checkout", "-q", "-B", "main", base)  # main fast-forwarded onto the PR head
-    (w27.checkout / "A.lean").write_text("theorem a : True := trivial\n-- unrelated work on main\n")
+    (w27.checkout / "a.py").write_text("a = 1\n# unrelated work on main\n")
     git(w27.checkout, "commit", "-qam", "unrelated")
     reset_like_next_round(w27)
     check("nothing salvaged from the wrong branch", bundle.exists(), False)
 
-    print("5c) .lake is never bundled, ignored or not")
+    print("5c) results/ is never bundled, ignored or not")
     base = take_pr(w27)
     salvage.note_start(w27, stage="fix", base=base, **kw)
-    (w27.checkout / ".gitignore").write_text("")  # .lake no longer ignored
-    (w27.checkout / ".lake").mkdir(exist_ok=True)
-    (w27.checkout / ".lake" / "big.olean").write_text("build output")
-    (w27.checkout / "C.lean").write_text("theorem d : True := trivial\n")
+    (w27.checkout / ".gitignore").write_text("")  # results/ no longer ignored
+    (w27.checkout / "results").mkdir(exist_ok=True)
+    (w27.checkout / "results" / "big.root").write_text("run output")
+    (w27.checkout / "c.py").write_text("d = 4\n")
     reset_like_next_round(w27)
     meta = salvage._read_json(root / "salvage" / "eic__Procyon__7.json")
     files = git(w27.checkout, "ls-tree", "-r", "--name-only", meta["tip"]) if meta else ""
-    check("the edit is kept", "C.lean" in files.split(), True)
-    check("...without .lake", any(f.startswith(".lake/") for f in files.split()), False)
+    check("the edit is kept", "c.py" in files.split(), True)
+    check("...without results/", any(f.startswith("results/") for f in files.split()), False)
     for f in (root / "salvage").glob("eic__Procyon__7.*"):
         f.unlink()
 

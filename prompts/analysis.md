@@ -70,12 +70,12 @@ beats a padded one. If nothing needs changing, say so and move on. Then verify, 
 ## Verify before pushing (all three MUST pass)
 ```
 lake exe cache get Mathlib Physlib TauCeti
-__BUILD__lake build
-__BUILD__lake exe axioms
+lake build
+lake exe axioms
 ```
-If `lake build` is red, FIX IT or retreat (below). Never push red.__BUILD_NOTE__
+If `lake build` is red, FIX IT or retreat (below). Never push red.
 
-While iterating, rebuild only the modules you changed (`__BUILD__lake build Procyon.Some.Module`, plus anything downstream if you changed an API) and keep only the lines you need from each log, e.g. `... 2>&1 | grep -E 'error|✖' | head -40`: everything a command prints stays in your context, and is re-read, for the rest of the round. Run the full commands above once, at the end, before pushing.
+While iterating, rebuild only the modules you changed (`lake build Procyon.Some.Module`, plus anything downstream if you changed an API) and keep only the lines you need from each log, e.g. `... 2>&1 | grep -E 'error|✖' | head -40`: everything a command prints stays in your context, and is re-read, for the rest of the round. Run the full commands above once, at the end, before pushing.
 
 
 **Do this synchronously, in this one turn.** Run the three commands in the FOREGROUND and wait for each to finish — do NOT background the build and then end your turn expecting to be resumed. You are running non-interactively; nothing will resume you, so a build left running in the background is abandoned and the round ends with nothing committed or pushed. Do not yield, stop, or end your turn until you have committed, pushed, and opened the PR (below). Pushing is the only thing that preserves your work.

@@ -37,6 +37,9 @@ INTENT_FILE = "round-intent.json"
 # likely superseded, and an agent told to resume it would be working from stale instructions.
 SALVAGE_MAX_AGE_S = 7 * 86400
 _SALVAGE_REF = "refs/procyon/salvage"
+# What a run produces at the top of a Procyon checkout and never commits (the code repository's own
+# .gitignore): the pinned plans checkout, the results tree and Snakemake's working directory.
+PRODUCED = ("plans", "results", ".snakemake")
 
 
 def salvage_root() -> Path:
@@ -158,16 +161,22 @@ def _capture(cfg: Config, co: Path, intent: dict) -> None:
     tip, wip = head, False
     if _git(co, "status", "--porcelain").stdout.strip():
         # The edits as one commit, without touching the checkout's own index or files: a scratch
-        # index takes the whole tree but .lake, and commit-tree hangs it on HEAD.
+        # index takes the whole tree but what a run produced, and commit-tree hangs it on HEAD.
         index = Path(cfg.state) / ".salvage-index"
         env = {**os.environ, "GIT_INDEX_FILE": str(index)}
         try:
             _git(co, "read-tree", "HEAD", env=env)
-            # .lake explicitly, not only through the repository's .gitignore: a build tree in the
-            # bundle would make it huge, and the next round rebuilds it anyway.
+            # PRODUCED explicitly, not only through the repository's .gitignore: results and the plans
+            # checkout in the bundle would make it huge, and the next round regenerates them anyway.
             # (An exclude pathspec would not do: `git add` fails outright when it names an ignored path.)
+            # Only what HEAD does not track is dropped, so a branch that did commit one of these names
+            # is salvaged as it stands rather than recorded as deleting it.
             added = _git(co, "add", "-A", env=env).returncode == 0
-            if added and _git(co, "rm", "-r", "-q", "--cached", "--ignore-unmatch", ".lake", env=env).returncode == 0:
+            untracked = [d for d in PRODUCED if not _git(co, "ls-tree", "HEAD", "--", d).stdout.strip()]
+            if added and (
+                not untracked
+                or _git(co, "rm", "-r", "-q", "--cached", "--ignore-unmatch", *untracked, env=env).returncode == 0
+            ):
                 tree = _git(co, "write-tree", env=env).stdout.strip()
                 made = _git(
                     co,

@@ -142,7 +142,7 @@ def kill_round_group(p: subprocess.Popen, term_grace: int = 30) -> None:
 
 def reap_round_group(pgid: int, term_grace: float = 2.0) -> None:
     """Sweep any processes still alive in a finished round's process group — the background poll-loops a
-    tool-using agent leaves behind. Claude Code's Bash tool, waiting on a backgrounded `lake build`,
+    tool-using agent leaves behind. Claude Code's Bash tool, waiting on a backgrounded long-running command,
     synthesizes `until ... do sleep; done` (and, on a job-control quirk in non-interactive bash, a
     `until ! kill -0 %1; do :; done` that busy-spins a whole core). When the agent exits 0 those loops
     have no parent left and reparent to init, surviving forever. The round runs in its OWN session

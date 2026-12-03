@@ -3,7 +3,6 @@ argv path and the repo-scoped bubble sandbox path (plus per-worker $HOME isolati
 
 from __future__ import annotations
 
-import contextlib
 import functools
 import json
 import os
@@ -22,7 +21,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:  # annotations only; importing at runtime would invert the layer order
     from .work_units import RoundOpts, Worker
 
-from . import build_caches, local_endpoint, salvage
+from . import local_endpoint, runtime, salvage
 from .config import Config, Die, NoProgress, log
 from .constants import (
     AUTHORING_DEFAULTS,
@@ -460,311 +459,11 @@ def fill_prompt(path: Path, **subs) -> str:
     return _PLACEHOLDER_RE.sub(lambda m: str(subs.get(m.group(0)[2:-2], m.group(0))), text)
 
 
-# Shell words to put in front of every compile-heavy command a shipped prompt tells the agent to run
-# (`lake build`, `lake env lean`, `lake exe axioms`, `lake exe module-system`): typically a batch
-# scheduler, e.g. `srun --account=def-x --mem=64G --cpus-per-task=32 --time=1:00:00`, so a worker on
-# a cluster login node builds on a compute node with more memory and cores than the login node's
-# limits allow. Cache downloads, git and gh are never prefixed: compute nodes often have no network.
-# The build node must see the checkout and its `.lake` at the same paths, so a `.lake` on the login
-# node's local disk does not work with a prefix that leaves the machine. Host rounds only: a Bubble
-# round builds inside its sandbox, where the prefix means nothing.
-BUILD_PREFIX_ENV = "PROCYON_BUILD_PREFIX"
-
-
-def build_prompt_subs(bubble: bool = False) -> dict[str, str]:
-    """`__BUILD__` and `__BUILD_NOTE__` for the shipped prompts.
-
-    Both are empty without $PROCYON_BUILD_PREFIX, so the rendered prompts are byte-identical
-    to what they were before the prefix existed. With it, `__BUILD__` is the prefix plus one space,
-    written in front of each compile-heavy command, and `__BUILD_NOTE__` tells the agent the rule for
-    the commands it composes itself. A prefix that is not a valid shell word list fails the round
-    here, with the reason, rather than as an agent's baffling `unexpected EOF` mid-build."""
-    raw = "" if bubble else os.environ.get(BUILD_PREFIX_ENV, "").strip()
-    if not raw:
-        return {"BUILD": "", "BUILD_NOTE": ""}
-    try:
-        words = shlex.split(raw)
-    except ValueError as e:
-        raise Die(f"${BUILD_PREFIX_ENV} is not a valid shell word list ({e}): {raw!r}") from None
-    prefix = shlex.join(words)
-    note = (
-        f"\n\n**Builds run through `{prefix}`.** On this host, run every compile-heavy command through "
-        f"that prefix, as written above: `lake build` (also a single module), `lake env lean`, `lake exe "
-        f"axioms`, `lake exe module-system`, e.g. `{prefix} lake build`. It runs them on a machine with "
-        "more memory and cores than this one allows. Keep `lake exe cache get`, `lake cache get`, `git` and "
-        "`gh` on this host, without the prefix: the build machine may have no network. Still run every "
-        "build in the foreground and wait for it to finish."
-    )
-    return {"BUILD": prefix + " ", "BUILD_NOTE": note}
-
-
-def prefetch_deps_cache(checkout: Path) -> None:
-    """Fetch the dependencies' build cache into a host checkout before the agent starts: the same
-    `lake exe cache get Mathlib Physlib TauCeti`, with the same one retry, that bubble_work_cmd runs
-    first in a Bubble round, so the agent does not spend its opening turns (and context) on it.
-
-    Unlike in Bubble it is not fatal: every prompt's verification still starts with this command, so
-    an agent whose fetch failed here tries again itself. Bounded, logged, and off with the same
-    $PROCYON_OWN_CACHE=0 as the own-outputs fetch."""
-    if os.environ.get(OWN_CACHE_ENV, "1").strip() == "0" or not shutil.which("lake"):
-        return
-    last = ""
-    for _attempt in (1, 2):
-        try:
-            r = subprocess.run(
-                list(DEPS_CACHE_CMD), cwd=checkout, capture_output=True, text=True, timeout=DEPS_CACHE_TIMEOUT_S
-            )
-        except (OSError, subprocess.TimeoutExpired) as e:
-            last = type(e).__name__
-            continue
-        if r.returncode == 0:
-            log("  build cache: fetched the Mathlib/Physlib/TauCeti cache")
-            return
-        out = (r.stdout + r.stderr).strip()
-        last = out.splitlines()[-1][:200] if out else f"exit {r.returncode}"
-    log(f"  build cache: the Mathlib/Physlib/TauCeti cache fetch failed twice ({last}); the agent's prompt retries it")
-
-
-def prefetch_build_caches(checkout: Path) -> None:
-    """Everything a host round fetches before the agent, in bubble_work_cmd's order: the dependencies'
-    cache, then Procyon's own outputs."""
-    prefetch_deps_cache(checkout)
-    prefetch_own_outputs(checkout)
-
-
-def prefetch_own_outputs(checkout: Path) -> None:
-    """Fetch Procyon's own main-built outputs into a host checkout before the agent starts.
-
-    A host round otherwise compiles every Procyon module the agent's first `lake build`
-    needs, including the ones nobody touched; on the worker host two of them never finish at all
-    (the 36 GiB address-space cap), which is how a full local build came to be red in 56 of 61
-    sessions. CI and Bubble rounds already fetch these outputs. `--max-revs` walks back from HEAD to
-    the newest revision main published outputs for, so a PR branch finds its merge base's.
-
-    Best effort and bounded: a miss, a timeout or a missing `lake` leaves the agent to build as
-    before. $PROCYON_OWN_CACHE=0 turns it off."""
-    if os.environ.get(OWN_CACHE_ENV, "1").strip() == "0" or not shutil.which("lake"):
-        return
-    with tempfile.NamedTemporaryFile("w", suffix=".toml", prefix="lake-cache-", delete=False) as f:
-        f.write(
-            f'cache.defaultService = "{PROCYON_CACHE_SERVICE}"\n'
-            "[[cache.service]]\n"
-            f'name = "{PROCYON_CACHE_SERVICE}"\n'
-            'kind = "s3"\n'
-            f'artifactEndpoint = "{PROCYON_CACHE_ARTIFACT_ENDPOINT}"\n'
-            f'revisionEndpoint = "{PROCYON_CACHE_REVISION_ENDPOINT}"\n'
-        )
-        config = f.name
-    cmd = [
-        "lake",
-        "cache",
-        "get",
-        "--service",
-        PROCYON_CACHE_SERVICE,
-        "--repo",
-        PROCYON,
-        f"--max-revs={OWN_CACHE_MAX_REVS}",
-    ]
-    try:
-        r = subprocess.run(
-            cmd,
-            cwd=checkout,
-            env={**os.environ, "LAKE_CONFIG": config},
-            capture_output=True,
-            text=True,
-            timeout=OWN_CACHE_TIMEOUT_S,
-        )
-        out = (r.stdout + r.stderr).strip()
-        if r.returncode == 0:
-            log("  build cache: fetched Procyon's own outputs from the Lake cache")
-        elif "no outputs found" in out:
-            log("  build cache: no published Procyon outputs near this revision; the agent builds them")
-        else:
-            last = out.splitlines()[-1] if out else f"exit {r.returncode}"
-            log(f"  build cache: Procyon Lake cache fetch failed ({last[:200]}); the agent builds from source")
-    except (OSError, subprocess.TimeoutExpired) as e:
-        log(
-            f"  build cache: Procyon Lake cache fetch did not finish ({type(e).__name__}); the agent builds from source"
-        )
-    finally:
-        with contextlib.suppress(OSError):
-            os.unlink(config)
-
-
-def sync_mathlib_pool(cfg: Config) -> None:
-    """Exchange finished `.ltar`s with the machine pool before the agent runs.
-
-    This is how the Mathlib cache is shared without pointing two unlocked downloaders at one
-    directory: the worker promotes what it fetched last round, then takes a link to everything the
-    pool has that it lacks, so `lake exe cache get Mathlib Physlib TauCeti` downloads only what nobody here has and still
-    writes nowhere another process can see. Best effort — a worker that cannot reach the pool
-    downloads more, which is slow rather than wrong. It must run before the agent starts, since the
-    worker's own directory is only quiescent until then."""
-    private = Path(os.environ.get("MATHLIB_CACHE_DIR") or (cfg.data_home / ".cache" / "mathlib"))
-    pool = build_caches.mathlib_pool(_host_home(), {k: v for k, v in os.environ.items() if k != "MATHLIB_CACHE_DIR"})
-    if private.resolve() == pool.resolve():
-        return  # operator pointed this worker straight at the pool; nothing to exchange
-    try:
-        promoted, hydrated = build_caches.sync_pool(private, pool)
-    except OSError as e:
-        log(f"mathlib cache pool: skipped ({e})")
-        return
-    if promoted or hydrated:
-        log(f"mathlib cache pool: promoted {promoted}, hydrated {hydrated} ({pool})")
-
-
-def clean_lake_cache_after_toolchain_bump(cfg: Config) -> None:
-    """Drop this worker's owned Lake artifact store when canonical main changes toolchains.
-
-    The marker follows ``origin/main``, not the branch left by the previous round and not a PR the
-    worker is about to check out.  Otherwise alternating between an old-toolchain PR and current
-    main would erase the cache every round.  The first observation only seeds the marker, so enabling
-    this policy does not unexpectedly discard an established store.
-
-    Only the default per-worker path is ours to delete.  An explicit ``LAKE_CACHE_DIR`` can name an
-    operator-managed or shared store, and is therefore reported but left untouched.
-    """
-    import hashlib
-
-    toolchain_file = cfg.checkout / "lean-toolchain"
-    try:
-        contents = toolchain_file.read_bytes()
-    except OSError:
-        return
-    digest = hashlib.sha256(contents).hexdigest()
-    label = next((line.strip() for line in contents.decode(errors="replace").splitlines() if line.strip()), "empty")
-    label = label[:160]
-
-    marker = cfg.state / "cache" / "lake-cache-toolchain.json"
-    previous = _read_json_file(marker)
-    if not isinstance(previous, dict) or not isinstance(previous.get("sha256"), str):
-        # Missing is the expected migration path.  A corrupt marker is also treated conservatively:
-        # replace it, but do not turn unreadable bookkeeping into permission for a destructive clean.
-        try:
-            marker.parent.mkdir(parents=True, exist_ok=True)
-            _write_json_atomic(marker, {"sha256": digest, "toolchain": label})
-        except OSError as e:
-            log(f"Lake artifact cache: could not record toolchain marker ({e})")
-        return
-    if previous["sha256"] == digest:
-        return
-
-    old_label = str(previous.get("toolchain") or previous["sha256"][:12])
-    owned_cache = cfg.data_home / ".cache" / "lake"
-    configured_cache = Path(os.environ.get("LAKE_CACHE_DIR") or owned_cache)
-    same_path = os.path.abspath(configured_cache) == os.path.abspath(owned_cache)
-    if not same_path or configured_cache.is_symlink():
-        log(
-            f"Lake artifact cache: main toolchain changed ({old_label} → {label}); "
-            f"leaving operator-managed LAKE_CACHE_DIR untouched ({configured_cache})"
-        )
-    else:
-        try:
-            had_cache = configured_cache.exists()
-            if had_cache:
-                shutil.rmtree(configured_cache)
-        except OSError as e:
-            # Do not advance the marker: retry at the next quiescent checkout preparation.
-            log(f"Lake artifact cache: main toolchain changed ({old_label} → {label}), but cleanup failed ({e})")
-            return
-        result = f"cleared {configured_cache}" if had_cache else "cache already empty"
-        log(f"Lake artifact cache: main toolchain changed ({old_label} → {label}); {result}")
-
-    try:
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        _write_json_atomic(marker, {"sha256": digest, "toolchain": label})
-    except OSError as e:
-        log(f"Lake artifact cache: cleanup completed but could not update toolchain marker ({e})")
-
-
-LAKE_ROOT_ENV = "PROCYON_LAKE_ROOT"
-
-
-def _git_exclude(checkout: Path, pattern: str) -> None:
-    """Add `pattern` to the checkout's .git/info/exclude once. Procyon's .gitignore names `.lake/`,
-    which matches a directory but not a symlink, so a linked `.lake` would otherwise show as untracked
-    and could be swept into an agent's `git add -A`."""
-    exclude = checkout / ".git" / "info" / "exclude"
-    try:
-        text = exclude.read_text() if exclude.is_file() else ""
-        if pattern not in text.splitlines():
-            exclude.parent.mkdir(parents=True, exist_ok=True)
-            with exclude.open("a") as f:
-                # Only complete an unterminated last line; never add a blank one.
-                f.write(("\n" if text and not text.endswith("\n") else "") + pattern + "\n")
-    except OSError as e:
-        log(f"{LAKE_ROOT_ENV}: could not add {pattern} to {exclude} ({e})")
-
-
-def place_lake(cfg: Config) -> bool:
-    """With $PROCYON_LAKE_ROOT set, make the checkout's `.lake` a symlink to
-    `$PROCYON_LAKE_ROOT/<worker id>/dot-lake`.
-
-    A `.lake` holds the dependency checkouts and build outputs: hundreds of thousands of files. On a
-    cluster whose shared filesystem has a file-count quota, one worker's `.lake` there can exhaust it
-    and fail every worker's writes. The root names a disk without that limit (a node-local scratch).
-    Each worker gets its own directory under it: two checkouts on different PRs cannot share one
-    `.lake`, since each rewrites the packages and build outputs the other is using.
-
-    - No `.lake` yet (a new worker's first clone): create the link.
-    - Already a link to the target: the target is re-created if it was deleted.
-    - A link elsewhere (an operator's choice): kept, and nothing is created under the root.
-    - A real directory: moved into the empty target, so its builds are kept. When the target already
-      has contents, nothing is touched and the round fails with a message naming both paths.
-    Unset, nothing changes. Returns False only when the round must not build."""
-    root = os.environ.get(LAKE_ROOT_ENV, "").strip()
-    if not root:
-        return True
-    co = cfg.checkout
-    lake = co / ".lake"
-    target = Path(root).expanduser() / cfg.wid / "dot-lake"
-    if lake.is_symlink() and os.path.realpath(lake) != os.path.realpath(target):
-        # An operator's link: nothing under the root is ours to create, and an unwritable root must
-        # not fail a checkout that already has a working .lake.
-        log(f"{LAKE_ROOT_ENV}: {lake} links to {os.readlink(lake)}, not {target}; leaving it")
-        _git_exclude(co, "/.lake")
-        return True
-    try:
-        # Also re-creates the target behind an existing link to it, which someone emptied by
-        # deleting the directory itself: a dangling .lake link makes every lake command fail.
-        target.mkdir(parents=True, exist_ok=True)
-        target_used = any(target.iterdir())
-    except OSError as e:
-        log(f"{LAKE_ROOT_ENV}: cannot create or read {target} ({e})")
-        return False
-    if lake.is_symlink():
-        _git_exclude(co, "/.lake")
-        return True
-    if lake.exists():
-        if not lake.is_dir():
-            log(f"{LAKE_ROOT_ENV}: {lake} is not a directory or symlink; remove it")
-            return False
-        if target_used:
-            log(
-                f"{LAKE_ROOT_ENV}: {lake} is a real directory and {target} is not empty; "
-                "delete or move one of them (both hold rebuildable Lake output)"
-            )
-            return False
-        log(f"{LAKE_ROOT_ENV}: moving {lake} → {target} (one-time; may take a while across filesystems)")
-        try:
-            target.rmdir()
-            shutil.move(str(lake), str(target))
-        except OSError as e:
-            log(f"{LAKE_ROOT_ENV}: moving {lake} failed ({e})")
-            return False
-    try:
-        lake.symlink_to(target, target_is_directory=True)
-    except OSError as e:
-        log(f"{LAKE_ROOT_ENV}: cannot link {lake} → {target} ({e})")
-        return False
-    _git_exclude(co, "/.lake")
-    log(f"{LAKE_ROOT_ENV}: {lake} → {target}")
-    return True
-
-
 def prepare_checkout(cfg: Config) -> bool:
-    """Clean checkout of Procyon main; keep .lake for fast rebuilds, drop every other leftover."""
-    sync_mathlib_pool(cfg)
+    """Clean checkout of Procyon main, with every leftover of the previous round dropped.
+
+    Nothing is kept between rounds: `results/`, the `plans/` checkout and Snakemake's working
+    directories are all regenerated, so a round never reads a table an earlier round produced."""
     co = cfg.checkout
     if not (co / ".git").is_dir():
         co.parent.mkdir(parents=True, exist_ok=True)
@@ -774,10 +473,6 @@ def prepare_checkout(cfg: Config) -> bool:
     # Before anything is reset: keep what an interrupted previous PR round committed or edited but never
     # pushed, so the PR's next round can resume it (see salvage).
     salvage.capture(cfg)
-    # Before anything can build into it: a fresh clone has no .lake yet, and the first build would put
-    # one wherever the checkout lives.
-    if not place_lake(cfg):
-        return False
 
     def g(*a) -> int:
         return subprocess.run(["git", "-C", str(co), *a]).returncode
@@ -789,11 +484,7 @@ def prepare_checkout(cfg: Config) -> bool:
     # the old branch with only main's content. Bail if even the forced checkout fails.
     if g("checkout", "-q", "-f", "-B", "main", "origin/main"):
         return False
-    # The checkout is quiescent here: the previous agent has exited and the next one has not started.
-    # Compare canonical main, rather than an arbitrary PR branch, and retire old-toolchain artifacts
-    # before anything can begin writing this worker's private Lake store again.
-    clean_lake_cache_after_toolchain_bump(cfg)
-    g("clean", "-fdxq", "-e", ".lake")
+    g("clean", "-fdxq")
     return True
 
 
@@ -892,8 +583,11 @@ def _local_agent_argv(prompt: str, model: str, env: dict) -> tuple[list[str], di
 
 def host_agent_argv(prompt: str, profile: AuthoringProfile | str) -> tuple[list[str], dict]:
     """The exact argv + env for the host work agent. HERE is on PATH so the agent
-    resolves git-safe-push / gh-safe-pr-create / claim.sh; close_fds=True replaces `9>&-`."""
-    env = {**os.environ, "PATH": f"{HERE / 'scripts'}:{os.environ.get('PATH', '')}"}
+    resolves git-safe-push / gh-safe-pr-create / claim.sh; close_fds=True replaces `9>&-`.
+
+    The container-runtime and batch settings are passed on as the operator set them, with
+    APPTAINER_CACHEDIR derived from $PROCYON_APPTAINER_CACHEDIR (see procyon_worker.runtime)."""
+    env = {**os.environ, **runtime.agent_env(), "PATH": f"{HERE / 'scripts'}:{os.environ.get('PATH', '')}"}
     profile = _authoring_profile(profile)
     if profile.provider == "codex":
         # Explicit model/effort flags are authoritative while preserving unrelated operator config
@@ -975,7 +669,7 @@ _API_ERROR_RE = re.compile(r"API Error:\s*(\d{3})\b", re.I)
 # A refund asserts "the agent never ran", so only a log with nothing in it BUT the failure qualifies.
 # The log is a combined stdout+stderr transcript: agent prose, tool output, test output, and under
 # bubble the pre-agent build. Scanning that for a status number refunds a genuine task failure whose
-# transcript merely quotes one — a flaky `lake exe cache get Mathlib Physlib TauCeti` that the agent recovered from, a test
+# transcript merely quotes one — a flaky download that the agent recovered from, a test
 # asserting on an error string, the agent reading a log. Requiring the whole transcript to be this
 # short is what distinguishes "the call never happened" from "the call happened and something later
 # went wrong", and it is the claim the refund actually makes.
@@ -1219,45 +913,24 @@ def run_to_logfile(argv: list[str], logf: Path, label: str, *, env: dict[str, st
 
 
 def _shq(s: str) -> str:
-    import shlex
 
     return shlex.quote(s)
 
 
 # ===== Bubble authoring path (opt in with --bubble; the host is the default) =======
-# The checkout, lake build, and every git/gh call happen IN a repo-scoped bubble
+# The checkout, the analysis run, and every git/gh call happen IN a repo-scoped bubble
 # container. GitHub goes through bubble's auth proxy (the host gh token never
 # enters); only the one credential the work model needs is seeded; no host config
 # crosses the boundary. The in-container agent invocation is a frozen contract (see agent_inner_cmd).
+#
+# NOT AVAILABLE IN THIS FORK YET: every way of asking for the sandbox is refused before any work
+# (constants.BUBBLE_REFUSAL), because nothing here has been adapted to run Snakemake inside the
+# analysis container from inside a Bubble container. The code is kept so that upstream changes to it
+# still apply; the Lake build-cache bootstrap upstream ran before the agent is removed.
 
 BUBBLE_REPO = "git+https://github.com/kim-em/bubble.git"
 BUBBLE_MIN_VERSION = "0.7.30"
 KIRO_BUBBLE_MIN_VERSION = "0.7.31"
-
-# Procyon's public, anonymous Lake artifact cache. Mathlib's separate cache is fetched by
-# `lake exe cache get Mathlib Physlib TauCeti`; this one contains Procyon's own main-built outputs.
-#
-# The NRP S3 bucket, read anonymously: the same endpoints Procyon's CI publishes to and reads from
-# (the LAKE_CACHE_*_ENDPOINT_PUBLIC repository variables). Keep the two in step. Two earlier choices
-# failed silently, because a cache miss is non-fatal and the round just rebuilds from source: the
-# bucket's `pub-<id>.r2.dev` development URL (disabled, 401 for every path) and the custom domain
-# cache.procyonproject.org (no DNS since 2026-11; Bubble rounds pointed there got no cache).
-PROCYON_CACHE_SERVICE = "procyon-public"
-# A host round writes its own Lake config from these rather than run scripts/lake-cache-get.sh from the
-# checkout, which on a fix round is the PR's branch, possibly a contributor's fork. Bubble rounds grant
-# the same two endpoints as their download-cache capability.
-PROCYON_CACHE_ARTIFACT_ENDPOINT = "https://s3-central.nrp-nautilus.io/procyon-cache/artifacts"
-PROCYON_CACHE_REVISION_ENDPOINT = "https://s3-central.nrp-nautilus.io/procyon-cache/revisions"
-OWN_CACHE_ENV = "PROCYON_OWN_CACHE"
-OWN_CACHE_MAX_REVS = 100
-OWN_CACHE_TIMEOUT_S = 600
-# The dependencies' cache (Mathlib's `cache` tool, which also serves Physlib and TauCeti): the command
-# every prompt's verification starts with, run by the worker first as bubble_work_cmd does.
-DEPS_CACHE_CMD = ("lake", "exe", "cache", "get", "Mathlib", "Physlib", "TauCeti")
-DEPS_CACHE_TIMEOUT_S = 1200
-# One set of endpoints for host and Bubble rounds alike (these names predate the host prefetch).
-PROCYON_CACHE_ARTIFACT_URL = PROCYON_CACHE_ARTIFACT_ENDPOINT
-PROCYON_CACHE_REVISION_URL = PROCYON_CACHE_REVISION_ENDPOINT
 
 
 def bubble_cmd() -> list[str]:
@@ -1286,46 +959,6 @@ def _bubble_open_help() -> str:
 def bubble_supports_allow_push() -> bool:
     """Does the resolved Bubble support repo-scoped fork pushes?"""
     return "--allow-push" in _bubble_open_help()
-
-
-def bubble_supports_lake_cache_service() -> bool:
-    """Does the resolved Bubble support its host-global, download-only Lake cache proxy?"""
-    import re
-
-    return re.search(r"(?<![\w-])--lake-cache-service(?=[\s=,]|$)", _bubble_open_help()) is not None
-
-
-@functools.lru_cache(maxsize=1)
-def procyon_cache_unreachable_reason() -> str | None:
-    """``None`` if Procyon's public artifact cache serves anonymous reads, else why it does not.
-
-    Probes the revision endpoint rather than trusting the URL. A healthy bucket answers 404 for a
-    path that holds no object -- including its own root -- so ANY 404 here means the host is serving
-    us. What we are looking for is 401/403, which is what R2 returns for a bucket whose public access
-    is switched off: the host then rejects every path identically and no revision can ever be found.
-
-    That is not hypothetical. The worker pointed at the bucket's `pub-<id>.r2.dev` development URL
-    after it had been disabled, so `lake cache get` failed on every round and the non-fatal fallback
-    quietly rebuilt Procyon from source each time. A dead endpoint must stop a round in preflight,
-    where it is one loud line, not 30 minutes into a build the cache existed to avoid.
-    """
-    import urllib.error
-    import urllib.request
-
-    url = f"{PROCYON_CACHE_REVISION_URL}/"
-    try:
-        with urllib.request.urlopen(url, timeout=30):
-            return None
-    except urllib.error.HTTPError as e:
-        if e.code in (401, 403):
-            return f"{url} answered {e.code} {e.reason}; the cache is not publicly readable"
-        return None
-    except (urllib.error.URLError, TimeoutError, OSError) as e:
-        # Unreachable for a reason that is not an auth wall (DNS, TLS, offline). Do not block the
-        # round on it: the round's own `lake cache get` retries, and a transient network fault must
-        # not be indistinguishable from a misconfigured bucket.
-        log(f"could not probe Procyon's artifact cache ({e}); continuing")
-        return None
 
 
 def _host_home() -> Path:
@@ -1505,7 +1138,6 @@ def ensure_fork_proxy_current() -> None:
 
 
 def shlex_split(s: str) -> list[str]:
-    import shlex
 
     return shlex.split(s)
 
@@ -1522,7 +1154,7 @@ def bubble_home(cfg: Config) -> Path:
 def ensure_bubble_home(cfg: Config) -> dict:
     """Fail-closed hardening of the private Bubble home.
 
-    Both shared Lean caches must be writable only through a per-round overlay. A persistent writable
+    Bubble's shared caches must be writable only through a per-round overlay. A persistent writable
     cache would let one untrusted agent poison artifacts restored by later rounds, so verify the actual
     config rather than trusting the legacy `.worker-init` sentinel.
     """
@@ -1530,11 +1162,6 @@ def ensure_bubble_home(cfg: Config) -> dict:
 
     home = bubble_home(cfg)
     env = {**os.environ, "BUBBLE_HOME": str(home)}
-    # Host cache paths mean nothing inside the container, and Bubble supplies the in-container Lake and
-    # Mathlib cache configuration itself (through its own download-only proxy and a per-round overlay,
-    # below). Drop the host redirects so they cannot reach the container if Bubble ever forwards them.
-    for var in ("ELAN_HOME", "MATHLIB_CACHE_DIR", "LAKE_CACHE_DIR"):
-        env.pop(var, None)
     home.mkdir(parents=True, exist_ok=True)
 
     def overlay_configured() -> bool:
@@ -1559,7 +1186,7 @@ def ensure_bubble_home(cfg: Config) -> dict:
             detail = (p.stderr or p.stdout or "Bubble did not persist security.shared-cache=overlay").strip()[-300:]
             raise Die(
                 "could not configure Bubble's shared-cache overlay; refusing to expose persistent "
-                f"writable Lean caches to the agent. Bubble said: {detail}"
+                f"writable caches to the agent. Bubble said: {detail}"
             )
     return env
 
@@ -1614,7 +1241,6 @@ def agent_inner_cmd(profile: AuthoringProfile | str) -> str:
     """The command bubble runs INSIDE the container (bash -lc); a frozen contract, kept byte-for-byte
     stable: the prompt is read from the read-only /opt/round mount; *_API_KEY emptied to force
     subscription auth."""
-    import shlex
 
     profile = _authoring_profile(profile)
     if profile.provider == "codex":
@@ -1669,52 +1295,6 @@ def agent_inner_cmd(profile: AuthoringProfile | str) -> str:
         'env ANTHROPIC_API_KEY= OPENAI_API_KEY= CLAUDECODE= claude -p "$(cat /opt/round/prompt.txt)" '
         f"--output-format stream-json --verbose --model {shlex.quote(profile.model)}{effort} "
         "--dangerously-skip-permissions"
-    )
-
-
-def bubble_work_cmd(inner: str) -> str:
-    """Trusted bootstrap run before the work agent inside Bubble.
-
-    Bubble's noninteractive `--command` mode deliberately does not run a hook-generated build, so do
-    both cache fetches explicitly: Mathlib's `lake exe cache`, then Lake's built-in cache for Procyon's
-    own outputs. Bubble's login shell supplies `MATHLIB_CACHE_GET_URL` and the generated user-level Lake
-    cache config for the host-global proxy. Keep a Lake-cache miss and the preliminary build non-fatal:
-    fix/fix-ci/bump/rebase rounds often start from a red tree, and repairing it is the agent's job. A
-    Mathlib-cache failure is fatal because compiling Mathlib would consume the round.
-
-    A Lake-cache miss stays non-fatal but no longer stays quiet, and the two reasons for one are now
-    told apart. "No outputs for this revision" is ordinary: it is every round on a commit main has not
-    built yet, and there is nothing to do but build them. Any OTHER failure means the cache did not
-    answer, which is infrastructure being broken rather than cold, and it used to look identical in the
-    log to the ordinary case. It printed one `warning: Procyon Lake cache miss` line and rebuilt the
-    library from source, every round, for as long as the endpoint stayed down.
-    """
-    fetch = f"lake cache get --service {PROCYON_CACHE_SERVICE} --repo {PROCYON}"
-    return (
-        "set -e; "
-        "lake exe cache get Mathlib Physlib TauCeti || lake exe cache get Mathlib Physlib TauCeti; "
-        'tc_log="$(mktemp)"; tc_hit=0; tc_cold=0; '
-        # Two attempts, because a dropped connection is worth one retry, but stop immediately when
-        # Lake reports the revision simply is not cached: retrying cannot change that answer.
-        "for _ in 1 2; do "
-        f'if {fetch} >"$tc_log" 2>&1; then tc_hit=1; break; fi; '
-        "if grep -q 'no outputs found' \"$tc_log\"; then tc_cold=1; break; fi; "
-        "sleep 2; "
-        "done; "
-        'if [ "$tc_hit" != 1 ]; then '
-        'if [ "$tc_cold" = 1 ]; then '
-        "echo 'warning: Procyon Lake cache holds no outputs for this revision; building them' >&2; "
-        "else "
-        "echo 'error: Procyon Lake cache did not answer (not a missing revision); building Procyon "
-        "from scratch. The cache endpoint is probably broken -- this should not happen.' >&2; "
-        "sed 's/^/  cache: /' \"$tc_log\" >&2; "
-        "fi; "
-        "fi; "
-        'rm -f "$tc_log"; '
-        "if ! timeout 1800 lake build; then "
-        "echo 'warning: pre-agent lake build failed or timed out; the agent starts from a red tree' >&2; "
-        "fi; "
-        f"exec {inner}"
     )
 
 
@@ -1784,7 +1364,6 @@ def run_in_bubble(
     """Open a fresh repo-scoped bubble for target, run a command inside it, pop it. By default runs the
     work agent (agent_inner_cmd) seeding the work model's credential; pass inner_cmd / cred_model to run
     something else in the same sandbox (e.g. the review engine — see review_in_bubble)."""
-    import shlex
 
     cfg, wm = w.cfg, opts.work_model
     # Review/probe commands bring their own model policy. Do not let an unrelated authoring override
@@ -1849,23 +1428,7 @@ def run_in_bubble(
         if val:
             tcenv += f" {var}={shlex.quote(val)}"
     command_inner = inner_cmd if inner_cmd is not None else agent_inner_cmd(profile)
-    if inner_cmd is None:
-        command_inner = f"bash -c {shlex.quote(bubble_work_cmd(command_inner))}"
     command = f"{tcenv} {command_inner}"
-
-    # Only work-agent rounds compile Procyon. Bubble turns the two immutable public endpoints into
-    # capability-scoped routes through its host-global download cache; the upstream host is not exposed
-    # to the container. Review/probe commands neither compile nor need an artifact-cache capability.
-    cache_flags = (
-        [
-            "--lake-cache-service",
-            PROCYON_CACHE_SERVICE,
-            PROCYON_CACHE_ARTIFACT_URL,
-            PROCYON_CACHE_REVISION_URL,
-        ]
-        if inner_cmd is None
-        else []
-    )
 
     argv = [
         *bubble_cmd(),
@@ -1879,7 +1442,6 @@ def run_in_bubble(
         "--github-security",
         "allowlist-write-graphql",
         *push_flags,
-        *cache_flags,
         *mount_flags,
         *agent_cred_flags(cred_model),
         "--command",
@@ -1982,13 +1544,11 @@ def review_in_bubble(w: Worker, pr: int, head: str, reviewers: str, opts: RoundO
     store = cfg.store_dir
     store.mkdir(parents=True, exist_ok=True)
     mounts = [f"{engine_dir}:/opt/engine:ro", f"{plans_dir}:/opt/analysis:ro", f"{store}:/opt/review-store:rw"]
-    # No --rubrics-sha/--shadow (they'd re-fetch ProcyonReview). --no-upstream for now; wiring
-    # --upstream-dir NAME=PATH at the bubble's vendored .lake/packages/<name> trees (mathlib, Physlib,
-    # TauCeti) is the reuse-rubric refinement.
+    # No --rubrics-sha/--shadow (they'd re-fetch ProcyonReview), and --no-upstream: nothing the
+    # reuse rubric compares against is staged in the container.
     # run_in_bubble prefixes `env PATH=… `, so the inner command must start with an executable, not the
     # `cd` shell builtin — carry the engine on PYTHONPATH instead of cwd (cwd is irrelevant: the engine
     # uses --repo-dir for its files and an absolute temp workdir).
-    import shlex
 
     cm = _codex_review_model_override(reviewers)
     codex_flag = f" --codex-model {shlex.quote(cm)}" if cm else ""  # operator override; else engine default
@@ -2062,35 +1622,6 @@ def _worker_iso_home(wid: str, _base: Path | None = None) -> Path:
     return root / f"{wid[:keep]}-{digest}"
 
 
-def share_build_caches(wid: str, data_home: Path) -> dict[str, str]:
-    """Settle where this worker's Lean build caches live: what it shares, and what stays its own.
-
-    Toolchains are shared. Every worker installs the same ones, an install takes a per-toolchain lock
-    and lands by rename, and 22 installs covering 6 distinct toolchains is 46 GB of duplicate disk and
-    a redundant download per worker per bump. So `ELAN_HOME` points at the login user's `~/.elan`,
-    where the operator's own toolchains already are.
-
-    Lake's cache is NOT shared, even though it normally sits under the toolchain directory and would
-    otherwise follow `ELAN_HOME` there. It is written throughout a build rather than once at install,
-    and that its concurrent writers are safe is not established; `LAKE_CACHE_DIR` therefore stays in
-    the worker's own data root. That also keeps a per-worker experiment with `LAKE_ARTIFACT_CACHE`
-    honest, since the store it fills is then that worker's alone.
-
-    Mathlib's `.ltar` cache also stays per-worker — as the download target. `lake exe cache get Mathlib Physlib TauCeti` takes
-    no lock and, in any checkout older than mathlib4#42752, writes fixed-name temporaries, so pointing
-    two workers at one directory risks a corrupt `.ltar` under a name every later run trusts. It is
-    pooled instead by hardlink, before the agent starts; see `procyon_worker.build_caches`.
-
-    Called on both isolate_home() paths, so a round child of a loop that predates this still gets it,
-    and resolved through `_host_home()` (pwd, not $HOME) so it computes the same answer either way. An
-    operator-supplied value always wins. Returns the resolved mapping, for logging."""
-    host = _host_home()
-    os.environ.setdefault("ELAN_HOME", str(build_caches.elan_pool(host)))
-    os.environ.setdefault("MATHLIB_CACHE_DIR", str(data_home / ".cache" / "mathlib"))
-    os.environ.setdefault("LAKE_CACHE_DIR", str(data_home / ".cache" / "lake"))
-    return {var: os.environ[var] for var in ("ELAN_HOME", "MATHLIB_CACHE_DIR", "LAKE_CACHE_DIR")}
-
-
 # Operator config that is tooling the WORKER runs, not instructions the AGENT reads. Symlinked into
 # the isolated config dir as before: none of it reaches a prompt.
 _MIRRORED_TOOLING = ("swap-account", "bin", "config.json")
@@ -2158,7 +1689,7 @@ def seed_worker_claude_config(real_claude: Path | None, iso_claude: Path) -> Non
     isolate_home used to symlink `CLAUDE.md`, `settings.json` and `skills` from the operator's real
     config dir, so every authoring round loaded whatever that operator happens to keep there. On this
     fleet that is a 7 KB personal CLAUDE.md and 63 personal skills — roughly 5,500 tokens per round of
-    Kindle, WhatsApp and mathlib-fork instructions — and several of its rules contradict the task
+    Kindle, WhatsApp and unrelated-project instructions — and several of its rules contradict the task
     prompt outright (a different PR-body sign-off, "always clone to /tmp for a repository that isn't
     the cwd", "'draft a reply' means show it to me first" against a fix round that must post its
     contest). It also made a round's behaviour depend on who ran it.
@@ -2330,9 +1861,6 @@ def isolate_home(wid: str) -> Path:
     if os.environ.get("PROCYON_DATA_HOME") == str(home):
         # Reassert the redirects rather than trusting them: they are what every credential read
         # resolves through, and a child that lost one would silently use the operator's account.
-        # The build caches are asserted here too, so a round child running this code under a loop
-        # parent that predates it still pools its downloads.
-        share_build_caches(wid, home)
         # Same reason, same shape: a round child of a loop parent started before this code exists
         # would otherwise keep the operator's CLAUDE.md/settings/skills until the whole fleet is
         # restarted, and this is the one place such a child runs. Idempotent, a few stat calls.
@@ -2448,10 +1976,6 @@ def isolate_home(wid: str) -> Path:
         os.environ["PROCYON_KIRO_PROCESS_HOME"] = str(home)
     else:
         os.environ["PROCYON_KIRO_XDG_DATA_HOME"] = str(iso_kiro_data.parent)
-    # Which build caches this worker shares with the machine and which stay its own; see
-    # share_build_caches(). Set on both platforms, and before the sentinel below.
-    caches = share_build_caches(wid, home)
-    log("build caches: " + ", ".join(f"{var}={path}" for var, path in caches.items()))
     # The worker's data root, wherever $HOME ends up pointing. Config.resolve hangs the review store,
     # the bubble home and the claim scratch off this, so those stay per-worker and stay put on macOS
     # even though $HOME no longer moves. Written last: it doubles as the completion sentinel above.

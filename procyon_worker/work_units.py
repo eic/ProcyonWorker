@@ -20,12 +20,10 @@ from .agents import (
     AuthoringProfile,
     _codex_review_model_override,
     _kiro_review_model,
-    build_prompt_subs,
     fetch_git_source,
     fetch_ref,
     fill_prompt,
     host_agent_argv,
-    prefetch_build_caches,
     prepare_checkout,
     resolve_authoring_profile,
     resolve_codex_model_access,
@@ -37,7 +35,6 @@ from .agents import (
     validate_kiro_model_access,
     wrapper_bin,
 )
-from .bump_triage import dependency_failure
 from .config import (
     Config,
     Die,
@@ -54,7 +51,6 @@ from .constants import (
     AGENT_NAMES,
     AUTO_STAGES,
     CONTEST_CLAIM_TTL,
-    MAX_BUMP_ATTEMPTS,
     MAX_INFRA_REFUNDS,
     MAX_OPEN_PRS,
     OPENROUTER_MODELS,
@@ -1169,7 +1165,6 @@ def _do_fixlike(
         PR=pr,
         AGENT=opts.agent_name,
         BIN=wrapper_bin(bubble),
-        **build_prompt_subs(bubble),
         **extra,
     )
     if bubble:
@@ -1202,7 +1197,6 @@ def _do_fixlike(
         if resumed:
             prompt += resumed
         salvage.note_start(w.cfg, stage=label, owner=p.head_owner, repo=p.head_repo, pr=pr, base=checked)
-        prefetch_build_caches(co)
         rc = run_agent_host(co, prompt, _effective_authoring_profile(opts), w.cfg.logdir)
         salvage.note_end(w.cfg, rc)
     if rc == 0:
@@ -1234,20 +1228,9 @@ def do_rebase(w, sv, c, opts, bubble) -> int | None:
 
 
 def do_bump(w, sv, c, opts, bubble) -> int | None:
-    """Adapt a red bump-mathlib PR (the bot bumped mathlib; Procyon/ needs to catch up). Same
-    shape as a fix: claim the branch, check the PR out, drive the agent on prompts/bump.md to green it."""
+    """Repair our red bump-plans PR. Same shape as a fix: claim the branch, check the PR out, drive
+    the agent on prompts/bump.md to green it."""
     pr, head = c.pr, c.head
-    # A build that fails only inside a dependency is not Procyon's to adapt (bump_triage). Spend this
-    # head's budget so the survey stops offering it, and leave the PR-wide budget alone: the bot's next
-    # refresh is a new head, judged afresh.
-    broken = dependency_failure(PROCYON, head)
-    if broken:
-        shown = ", ".join(broken[:3]) + (", …" if len(broken) > 3 else "")
-        log(
-            f"  bump #{pr}: the build fails only inside dependencies ({shown}); Procyon/ cannot fix that — skipping this head"
-        )
-        w.counters.write(f"bump-{pr}-{head[:12]}", MAX_BUMP_ATTEMPTS)
-        return None
     keys = (f"bump-{pr}-{head[:12]}", f"bump-pr-{pr}")  # count up front so an un-checkout-able PR can't loop
     for key in keys:
         w.counters.incr(key)
@@ -1284,7 +1267,7 @@ def stage_rubrics(review_dir: Path, out_dir: Path) -> Path | None:
         out.write_text(
             "# The Procyon review rubrics\n\n"
             "Every rubric your PR will be judged against, concatenated. Read it in full before you\n"
-            "write any Lean, and audit your own work against it before you push.\n\n"
+            "write any code, and audit your own work against it before you push.\n\n"
             "These documents ADDRESS THE REVIEWERS, not you. `_common.md` opens by assigning its\n"
             "reader the role of a review agent and closes by demanding a JSON verdict object, and\n"
             "every angle below ends in a verdict instruction. None of that is yours. Take the\n"
@@ -1379,7 +1362,6 @@ def do_analysis(w, sv, c, opts, bubble) -> int:
                 FORK=fork_owner,
                 WORKERID=w.cfg.wid,
                 PLANS_DIR="/opt/analysis/ProcyonAnalyses",
-                **build_prompt_subs(bubble=True),
                 REVIEW_DIR="/opt/review",
                 RUBRICS=(
                     f"/opt/rubrics/{RUBRIC_BUNDLE}"
@@ -1408,7 +1390,5 @@ def do_analysis(w, sv, c, opts, bubble) -> int:
         RUBRICS=(str(bundle) if bundle is not None else f"{refs / 'review' / 'rubrics'} (read every .md file in it)"),
         SOURCE_GUIDANCE=source_guidance,
         BIN=wrapper_bin(),
-        **build_prompt_subs(),
     )
-    prefetch_build_caches(w.cfg.checkout)
     return run_agent_host(w.cfg.checkout, prompt, _effective_authoring_profile(opts), w.cfg.logdir)

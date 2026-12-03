@@ -15,9 +15,9 @@ You are fixing FAILING CI on pull request #__PR__ of eic/Procyon, an AIs-welcome
   if [ "$have_base" = 1 ] && git diff --quiet "$base_ref" -- lake-manifest.json lean-toolchain; then shim_args+=(--only-new); fi
   if [ -f scripts/check-expired-upstream-shims.py ]; then python3 scripts/check-expired-upstream-shims.py "${shim_args[@]}"; fi
   rm -f "$base_shims"; rm -rf "$base_root"
-  __BUILD__lake build
-  __BUILD__lake exe axioms
-  __BUILD__lake exe module-system
+  lake build
+  lake exe axioms
+  lake exe module-system
   bash scripts/lint-env.sh
   ```
   If `lint-env` flags a declaration that is NOT in your diff, your branch is likely behind main (CI
@@ -45,15 +45,15 @@ if git show "$base_ref":Procyon/upstream-shims.json > "$base_shims" 2>/dev/null;
 if [ "$have_base" = 1 ] && git diff --quiet "$base_ref" -- lake-manifest.json lean-toolchain; then shim_args+=(--only-new); fi
 if [ -f scripts/check-expired-upstream-shims.py ]; then python3 scripts/check-expired-upstream-shims.py "${shim_args[@]}"; fi
 rm -f "$base_shims"; rm -rf "$base_root"
-__BUILD__lake build
-__BUILD__lake exe axioms
-__BUILD__lake exe module-system
+lake build
+lake exe axioms
+lake exe module-system
 bash scripts/lint-env.sh
 ```
 Iterate until every one is green. A green `lake build` alone is NOT enough — the `build` check also
-fails on an axiom-audit, module-system, or lint-env violation (e.g. a missing docstring). Never push red.__BUILD_NOTE__
+fails on an axiom-audit, module-system, or lint-env violation (e.g. a missing docstring). Never push red.
 
-While iterating, rebuild only the modules you changed (`__BUILD__lake build Procyon.Some.Module`, plus anything downstream if you changed an API) and keep only the lines you need from each log, e.g. `... 2>&1 | grep -E 'error|✖' | head -40`: everything a command prints stays in your context, and is re-read, for the rest of the round. Run the full commands above once, at the end, before pushing.
+While iterating, rebuild only the modules you changed (`lake build Procyon.Some.Module`, plus anything downstream if you changed an API) and keep only the lines you need from each log, e.g. `... 2>&1 | grep -E 'error|✖' | head -40`: everything a command prints stays in your context, and is re-read, for the rest of the round. Run the full commands above once, at the end, before pushing.
 
 **Do this synchronously, in this one turn.** Run these commands in the FOREGROUND and wait for each to finish — do NOT background the build and then end your turn expecting to be resumed. You are running non-interactively; nothing will resume you, so a build left running in the background is abandoned and the round ends with nothing committed or pushed. Do not yield, stop, or end your turn until you have committed and pushed (below). Pushing is the only thing that preserves your work.
 
