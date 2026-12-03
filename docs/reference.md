@@ -358,7 +358,7 @@ Flags win over these. Most are tuning knobs with sane defaults.
 | `CODEX_HOME` | `~/.codex` | Codex config/credential source. Point it at a private directory to give Procyon its own Codex account without disturbing the one your interactive `codex` uses. |
 | `PROCYON_WORKER_ID` | _(unset)_ | Pin the id; when unset, `work` takes the lowest free slot, zero-padded (`worker01`, `worker02`, …). |
 | `PROCYON_FORK` | auto-created | Point at an existing fork instead of the one the worker creates. |
-| `PROCYON_ANALYSIS_ONLY` | _(unset)_ | The single plan area for `--analysis-only`. Unset = a fresh random area each round (falls back to all areas if the list can't be fetched); `""` = all areas. |
+| `PROCYON_ANALYSIS_ONLY` | _(unset)_ | The single plan area for `--analysis-only`. Unset = a fresh random area each round among those with an active plan at the pinned commit (falls back to all areas if that can't be read); `""` = all areas. |
 | `PROCYON_ANALYSIS_SKIP` | _(unset)_ | Comma-separated plan areas to exclude, for `--analysis-skip`. |
 | `PROCYON_ANALYSIS_EXTRA_IDENTITIES` | _(unset)_ | Comma-separated extra GitHub logins whose Intention issues count as the worker's own. |
 | `PROCYON_RESPECT_CLAIMS` | `true` | Whether analysis workers avoid targets in other people's Intention issues; `false` is the same as `--ignore-claims`. |

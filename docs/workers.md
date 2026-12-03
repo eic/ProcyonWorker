@@ -104,7 +104,7 @@ other top-level key is an error, as is any unrecognized field inside a
 | `sandbox` | string | `"host"` | `host`. `bubble` is refused when the file is validated, as is the older `bubble = true`: the sandbox is not available here (see [the sandbox notes](sandbox.md)) |
 | `ignore_quota` | bool | `false` | Skip soft pacing. Provider hard limits still apply; an `auto` worker cannot launch with this enabled |
 | `auto_refresh` | bool | `false` | Renew this worker's Claude access token when it expires, instead of parking until a human runs `claude`. Only safe when nothing else uses the same credential file — the refresh token is single-use, so pair it with `claude_config_dir`. See [quota and pacing](quota.md) |
-| `analysis_only` | string | unset | The single plan area for analysis rounds. `""` means all areas; unset means a fresh random area each round |
+| `analysis_only` | string | unset | The single plan area for analysis rounds. `""` means all areas; unset means a fresh random area each round, among those with an active plan |
 | `analysis_skip` | string list | `[]` | Plan areas to exclude. `analysis_only` wins on overlap |
 | `analysis_extra_identities` | string list | `[]` | Extra GitHub logins whose Intention issues count as this worker's own |
 | `respect_claims` | bool | `true` | Whether to avoid targets named in other people's Intention issues |

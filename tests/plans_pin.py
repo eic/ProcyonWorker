@@ -403,5 +403,93 @@ check(
     [("open", 0), ("incr", f"bump-8-{'f' * 12}"), ("incr", "bump-pr-8"), ("repair", 8, "bump.md")],
 )
 
+
+# --- the areas an authoring round may work in --------------------------------------------------
+# Only a plan that is `active` at the pinned commit may be implemented. An area directory with no
+# plan in it, or with drafts only, has nothing to author; a round sent there costs an agent launch
+# that can only report so. A failed read must never be taken as "no active plan".
+def plan(status):
+    return f"schema_version: 1\nid: x\nstatus: {status}\ntargets:\n  - status: active\n"
+
+
+class PlansGH:
+    """The pin, the tree of the plans repository at the pin, and the plans' own files."""
+
+    def __init__(self, plans, *, extra=(), fail=()):
+        self.plans, self.extra, self.fail, self.calls = plans, list(extra), set(fail), []
+
+    def api_jq(self, path, jq):
+        self.calls.append(path)
+        if "/contents/plans.lock" in path:
+            return None if "lock" in self.fail else base64.encodebytes(LOCK.encode()).decode()
+        if "/git/trees/" in path:
+            check("the plans are listed at the pinned commit", path, f"repos/{tc.PLANS}/git/trees/{OLD}?recursive=1")
+            check("a truncated listing is an error, not a short list", ".truncated" in jq)
+            if "tree" in self.fail:
+                return None
+            return "\n".join([*(f"ProcyonAnalyses/{name}/analysis.yaml" for name in self.plans), *self.extra])
+        prefix, suffix = f"repos/{tc.PLANS}/contents/ProcyonAnalyses/", f"/analysis.yaml?ref={OLD}"
+        if path.startswith(prefix) and path.endswith(suffix):
+            name = path[len(prefix) : -len(suffix)]
+            if name in self.fail:
+                return None
+            return base64.encodebytes(self.plans[name].encode()).decode()
+        raise AssertionError(f"unexpected read: {path}")
+
+
+AREA_FILES = ["ProcyonAnalyses/Electroweak/README.md", "ProcyonAnalyses/README.md", "Template/analysis.yaml"]
+check(
+    "an area counts when one of its plans is active; a bare area, a draft and the template do not",
+    pp.active_areas(
+        PlansGH(
+            {"Inclusive/NC": plan("active"), "Inclusive/CC": plan("draft"), "Jets/Dijet": plan("draft")},
+            extra=AREA_FILES,
+        )
+    ),
+    ["Inclusive"],
+)
+check(
+    "quotes and a trailing comment do not hide the status",
+    pp.active_areas(PlansGH({"A/One": plan("'active'  # approved"), "B/Two": plan('"active"')})),
+    ["A", "B"],
+)
+check(
+    "a status that only begins with the word, or a target's own status, is not the plan's",
+    pp.active_areas(PlansGH({"A/One": plan("activated"), "B/Two": plan("completed")})),
+    [],
+)
+check("no plan at all is an empty list", pp.active_areas(PlansGH({}, extra=AREA_FILES)), [])
+gh = PlansGH({"A/One": plan("active"), "A/Two": plan("active")})
+check("an area already known to be active is not read again", (pp.active_areas(gh), len(gh.calls)), (["A"], 3))
+for broken in ("lock", "tree", "A/One"):
+    check(
+        f"an unreadable {broken} is unknown, never 'no active plan'",
+        pp.active_areas(PlansGH({"A/One": plan("active"), "B/Two": plan("active")}, fail=[broken])),
+        None,
+    )
+
+
+def analysis_declines(active, only):
+    """What do_analysis raises before it touches anything, for these active areas and this area."""
+    saved = wu.active_areas
+    wu.active_areas = lambda gh: active
+    try:
+        wu.do_analysis(SimpleNamespace(gh=Tripwire(), cfg=Tripwire()), None, tc.Candidate(0, "", only), None, False)
+    except tc.NoProgress as e:
+        return str(e)
+    finally:
+        wu.active_areas = saved
+    return None
+
+
+for only in ("auto", "any", "Inclusive"):
+    check(
+        f"no active plan at the pin: an authoring round for {only!r} declines before any launch",
+        "no plan is active" in (analysis_declines([], only) or ""),
+    )
+declined = analysis_declines(["Inclusive"], "Electroweak") or ""
+check("a pinned area without an active plan declines", "area Electroweak has no active plan" in declined)
+check("and the message names the areas that have one", "Inclusive" in declined)
+
 print(f"\n{'PASS' if not fails else 'FAIL'}: {fails} mismatch(es)")
 sys.exit(1 if fails else 0)

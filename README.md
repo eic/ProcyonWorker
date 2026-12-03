@@ -193,8 +193,10 @@ the [plans repository](https://github.com/eic/ProcyonAnalyses), such as
 `Inclusive` or `SemiInclusive`. A plan is `<Area>/<AnalysisName>`.
 
 - `--analysis-only <area>` pins it. An empty value means all areas. With nothing
-  set, each round picks a fresh random area, so an unpinned `--loop` roams all
-  of them over time.
+  set, each round picks a fresh random area among those that hold a plan with
+  `status: active` at the commit `plans.lock` pins, so an unpinned `--loop` roams
+  all of them over time. A round for an area without such a plan, or when no
+  plan is active at all, ends before an agent is launched.
 - `--analysis-skip <area>[,<area>...]` excludes areas from both the random pick
   and the all-areas case. `--analysis-only` wins on overlap.
 - `--source <path-or-url>` gives the agent an existing repository to read, and

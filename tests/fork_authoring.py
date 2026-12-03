@@ -162,6 +162,7 @@ def test_analysis():
     os.environ.pop("PROCYON_PUSH_EXPECT", None)
     os.environ["PROCYON_PUSH_EXPECT"] = "stale"  # must be popped by do_analysis (create-only on the fork)
     tc.work_units.ensure_fork = lambda: FORK
+    tc.work_units.active_areas = lambda gh: None  # the pinned plans unread: every area eligible
 
     # A real review checkout, so the round exercises the BUNDLED path rather than the fallback:
     # stage_rubrics only produces a bundle when it finds rubrics to concatenate.

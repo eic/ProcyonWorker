@@ -29,6 +29,9 @@ from pathlib import Path
 from .constants import BUMP_HEAD_PREFIX, PLANS, PLANS_BRANCH, PLANS_LOCK, PLANS_PIN_TTL, PROCYON
 
 _COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
+# A plan is `ProcyonAnalyses/<Area>/<AnalysisName>/analysis.yaml`; its status is a top-level key.
+_PLAN_RE = re.compile(r"^ProcyonAnalyses/([^/]+)/[^/]+/analysis\.yaml$")
+_ACTIVE_RE = re.compile(r"""^status:[ \t]*(['"]?)active\1[ \t]*(#.*)?$""", re.MULTILINE)
 CACHE_NAME = "plans-pin.json"
 
 
@@ -113,8 +116,8 @@ def decide(state: PinState | None, bump_prs: Sequence[int], error: str = "") -> 
     )
 
 
-def _read_live(gh) -> PinState:
-    """Three reads of GitHub; any that fails raises PlansPinError."""
+def _read_pinned(gh) -> str:
+    """The commit `plans.lock` pins on main of the code repository. Raises PlansPinError."""
     raw = gh.api_jq(f"repos/{PROCYON}/contents/{PLANS_LOCK}?ref=main", ".content")
     if not raw:
         raise PlansPinError(f"could not read {PLANS_LOCK} on main of {PROCYON}")
@@ -122,7 +125,47 @@ def _read_live(gh) -> PinState:
         text = base64.b64decode(raw).decode()
     except (binascii.Error, UnicodeDecodeError, ValueError):
         raise PlansPinError(f"{PLANS_LOCK} on main of {PROCYON} did not decode") from None
-    pinned = parse_plans_lock(text)
+    return parse_plans_lock(text)
+
+
+def active_areas(gh) -> list[str] | None:
+    """The areas that hold a plan whose `analysis.yaml` says `status: active` at the commit
+    `plans.lock` pins, sorted. An authoring round may implement those plans and no others, so an area
+    outside this list has nothing to author: `[]` means no plan is active at the pin.
+
+    None when any read of GitHub fails or the listing is truncated. A failed read is never taken as
+    "no active plan": the caller then falls back to every area and lets the agent, which reads the
+    pinned plans itself, decide."""
+    try:
+        pinned = _read_pinned(gh)
+    except PlansPinError:
+        return None
+    listing = gh.api_jq(
+        f"repos/{PLANS}/git/trees/{pinned}?recursive=1",
+        'if .truncated then error("truncated") else .tree[] | select(.type=="blob") | .path end',
+    )
+    if listing is None:
+        return None
+    areas: set[str] = set()
+    for path in listing.splitlines():
+        plan = _PLAN_RE.match(path)
+        if plan is None or plan[1] in areas:
+            continue
+        raw = gh.api_jq(f"repos/{PLANS}/contents/{path}?ref={pinned}", ".content")
+        if not raw:
+            return None
+        try:
+            text = base64.b64decode(raw).decode()
+        except (binascii.Error, UnicodeDecodeError, ValueError):
+            return None
+        if _ACTIVE_RE.search(text):
+            areas.add(plan[1])
+    return sorted(areas)
+
+
+def _read_live(gh) -> PinState:
+    """Three reads of GitHub; any that fails raises PlansPinError."""
+    pinned = _read_pinned(gh)
     head = gh.api_jq(f"repos/{PLANS}/commits/{PLANS_BRANCH}", ".sha")
     if not head or not _COMMIT_RE.match(head):
         raise PlansPinError(f"could not read the head of {PLANS_BRANCH} of {PLANS}")

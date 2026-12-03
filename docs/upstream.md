@@ -90,7 +90,11 @@ Upstream, an area is a directory of the roadmap repository. Here an area is the 
 component below `ProcyonAnalyses/` in the plans repository (`Inclusive`, `SemiInclusive`, …), and
 `--analysis-only` and `--analysis-skip` take areas. A plan is `<Area>/<AnalysisName>`. Only plans
 with `status: active` at the commit `plans.lock` pins may be implemented; the prompt tells the
-agent to check, and the code repo's CI refuses anything else.
+agent to check, and the code repo's CI refuses anything else. The worker reads those statuses
+itself before it launches (`plans_pin.active_areas`): the random pick is among areas with an active
+plan, and a round for an area without one is declined. Upstream picked among all roadmap
+directories, every one of which had work; here most area directories hold no plan yet, and the
+first real round was spent on one. If the statuses cannot be read, every area stays eligible.
 
 The agent reads plans only at the pinned commit, which `scripts/fetch_plans.py` checks out inside
 the code checkout. Upstream handed the agent a separate checkout of the roadmap repository's

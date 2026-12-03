@@ -66,7 +66,7 @@ from .fix_context import fix_round_subs
 from .github import GitHub, GitHubError, claims_repo, ensure_fork, me
 from .intentions import claimed_avoid_list
 from .paths import HERE
-from .plans_pin import bump_branch, bump_decision
+from .plans_pin import active_areas, bump_branch, bump_decision
 from .quota import CLAUDE_SPEND_JOURNAL_ENV, Quota, _unavail_reason, claude_spend_journal, mirror_creds
 from .review_diagnostics import (
     clear_review_failure,
@@ -1282,13 +1282,25 @@ def stage_rubrics(review_dir: Path, out_dir: Path) -> Path | None:
 def do_analysis(w, sv, c, opts, bubble) -> int:
     only = c.reason or "any"
     skip = analysis_skip()
+    # Only a plan that is `active` at the commit `plans.lock` pins may be implemented, so an area
+    # without one has nothing to author: decline here rather than spend a round on an agent that can
+    # only report the same. None = it could not be read; then every area stays eligible (fail-open).
+    active = active_areas(w.gh)
+    if active is not None and not active:
+        raise NoProgress("analysis: no plan is active at the commit plans.lock pins — nothing to author")
     if only == "auto":  # no area pinned: pick a fresh random area this round (per-round, in-child)
-        raw_areas = analysis_areas(w.gh)
+        raw_areas = active if active is not None else analysis_areas(w.gh)
         areas = [a for a in raw_areas if a not in skip]
         if raw_areas and not areas:  # every known area is skipped — nothing to author (vs. an empty fetch)
             raise NoProgress(f"analysis: every area is in --analysis-skip ({', '.join(skip)}) — nothing to author")
         only = random.choice(areas) if areas else "any"
-        log(f"→ analysis area: {only} (auto-picked from {len(areas)} areas, skipping {len(skip)})")
+        among = "areas with an active plan" if active is not None else "areas"
+        log(f"→ analysis area: {only} (auto-picked from {len(areas)} {among}, skipping {len(skip)})")
+    elif only not in ("any", "") and active is not None and only not in active:
+        raise NoProgress(
+            f"analysis: area {only} has no active plan at the commit plans.lock pins "
+            f"(areas with one: {', '.join(active)}) — nothing to author"
+        )
     elif only not in ("any", "") and only in skip:  # --analysis-only wins over an overlapping skip
         log(f"→ analysis area: {only} (--analysis-only overrides --analysis-skip)")
     # Never tell the agent to avoid the very area it's pinned to (a contradiction); the pinned area is

@@ -244,6 +244,7 @@ def test_random_default():
             "prepare_checkout",
             "run_agent_host",
             "analysis_areas",
+            "active_areas",
             "ensure_fork",
             "claims_repo",
         )
@@ -251,6 +252,7 @@ def test_random_default():
     orig_choice = tc.random.choice
     tc.work_units.fetch_ref = lambda *a, **k: True
     tc.work_units.ensure_fork = lambda: "alice/Procyon"  # do_analysis forks before launching; stub it
+    tc.work_units.active_areas = lambda gh: None  # the pinned plans unread: every area eligible
     tc.work_units.claims_repo = lambda: "alice/Procyon"  # and names the agent's claim namespace
     tc.work_units.prepare_checkout = lambda cfg: True
     tc.work_units.run_agent_host = lambda cwd, prompt, work_model, logdir: (captured.update(prompt=prompt), 0)[1]
@@ -278,6 +280,12 @@ def test_random_default():
         check("auto skips the excluded area", "`topology`" in captured["prompt"])
         check("skipped area named in the prompt", "algebra" in captured["prompt"])
         os.environ.pop("PROCYON_ANALYSIS_SKIP", None)
+        # the pinned plans read: only an area with an active plan is eligible, whatever directories exist
+        captured.clear()
+        tc.work_units.active_areas = lambda gh: ["algebra"]
+        tc.do_analysis(w, None, tc.Candidate(0, "", "auto"), opts, False)
+        check("auto picks only among areas with an active plan", "`algebra`" in captured["prompt"])
+        tc.work_units.active_areas = lambda gh: None
         # no areas (fetch failed) → fall back to all areas ("any")
         captured.clear()
         tc.work_units.analysis_areas = lambda gh: []
@@ -304,12 +312,14 @@ def test_skip_edge_cases():
             "prepare_checkout",
             "run_agent_host",
             "analysis_areas",
+            "active_areas",
             "ensure_fork",
             "claims_repo",
         )
     }
     tc.work_units.fetch_ref = lambda *a, **k: True
     tc.work_units.ensure_fork = lambda: "alice/Procyon"  # do_analysis forks before launching; stub it
+    tc.work_units.active_areas = lambda gh: None  # the pinned plans unread: every area eligible
     tc.work_units.claims_repo = lambda: "alice/Procyon"  # and names the agent's claim namespace
     tc.work_units.prepare_checkout = lambda cfg: True
     tc.work_units.run_agent_host = lambda cwd, prompt, work_model, logdir: (captured.update(prompt=prompt), 0)[1]
