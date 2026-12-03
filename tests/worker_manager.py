@@ -292,10 +292,10 @@ try:
 config:  /tmp/workers.toml
 
 worker1 — waiting for quota
-  phases:   rebase, review, fix-ci, fix, bump, progress, analysis, lint-repair
+  phases:   rebase, review, fix-ci, fix, bump, analysis
   agent:    auto · host sandbox
   pacing:   normal
-  analysis:  auto (random each round)
+  analysis: auto (random each round)
   warning:  shares its Claude login with worker3
             a renewal by one revokes the access token the others hold, ending
             their in-flight rounds; give each Claude worker its own
@@ -318,7 +318,7 @@ worker3 — backing off
   phases:   analysis, fix, fix-ci
   agent:    claude · bubble sandbox
   pacing:   normal · curve 50%@1h
-  analysis:  RepresentationTheory
+  analysis: RepresentationTheory
             skip: Algebra
             also treat as self: maintainer
             claims: ignored

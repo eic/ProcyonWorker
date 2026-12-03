@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .agents import _shq
 from .config import Config, _only_label, _skip_label, analysis_areas, analysis_only, analysis_skip
-from .constants import ALLOWED_TASKS, PROCYON, KIND_BY_NAME, KIND_KEYS, MAX_OPEN_PRS
+from .constants import ALLOWED_TASKS, KIND_BY_NAME, KIND_KEYS, MAX_OPEN_PRS, PROCYON
 from .github import GitHub
 from .paths import entry_cmd
 from .quota import Quota, _read_json_file, quota_line
@@ -52,16 +52,14 @@ def _kind_note(sv: Survey, name: str) -> tuple[str, str]:
         capped = ",".join("#" + str(p) for p, _ in sv.review_capped[:5])
         extra += f"  ({len(sv.review_capped)} daily-capped: {capped})"
     note = (_sample(wk.actionable) or "") + extra
-    if name == "bump" and not wk.actionable and not wk.suppressed:
-        note = "no broken bump-mathlib PR"
-    if name == "lint-repair" and not wk.actionable and not wk.suppressed:
-        note = "no red lint-repair PR"
-    if name == "progress":
-        # Not about a PR of ours, so the candidate carries pr=0 and _sample's "#0" says nothing. The
-        # cadence verdict is the useful cell, whether a report is due or not.
-        cands = wk.actionable or wk.suppressed
-        note = cands[0].reason if cands else "not checked (shallow survey)"
-        ready = "1" if wk.actionable else "—"
+    if name == "bump":
+        # Opening the bump PR is not about an existing PR, so that candidate carries pr=0 and
+        # _sample's "#0" says nothing; its reason (which commit plans.lock would move to) does.
+        opening = [c for c in wk.actionable + wk.suppressed if not c.pr]
+        if opening:
+            note = opening[0].reason + extra
+        elif not wk.actionable and not wk.suppressed:
+            note = "plans.lock needs no bump PR from us"
     return ready, note
 
 
@@ -824,8 +822,12 @@ def _dashboard_app(cfg, loader=None):
             if self.view == "workers":
                 return
             skip = os.environ.get("PROCYON_ANALYSIS_SKIP")
-            one = " ".join(_shq(a) for a in launch_cmd(None, self.model_dial, self.bubble, False, analysis_only(), skip))
-            loop = " ".join(_shq(a) for a in launch_cmd(None, self.model_dial, self.bubble, True, analysis_only(), skip))
+            one = " ".join(
+                _shq(a) for a in launch_cmd(None, self.model_dial, self.bubble, False, analysis_only(), skip)
+            )
+            loop = " ".join(
+                _shq(a) for a in launch_cmd(None, self.model_dial, self.bubble, True, analysis_only(), skip)
+            )
             copied = True
             try:
                 self.copy_to_clipboard(one)

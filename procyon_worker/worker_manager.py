@@ -335,7 +335,9 @@ class WorkerSpec:
             env=_env_pairs(raw.get("env", {}), f"workers[{index}].env"),
         )
         if spec.source is not None and ("analysis" not in spec.only or not spec.analysis_only):
-            raise WorkersError(f"workers[{index}].source requires only to include analysis and a non-empty analysis_only")
+            raise WorkersError(
+                f"workers[{index}].source requires only to include analysis and a non-empty analysis_only"
+            )
         if (spec.author_model or spec.author_effort) and spec.agent == "auto":
             raise WorkersError(f"workers[{index}] author_model/author_effort require an explicit agent")
         return spec
@@ -2248,8 +2250,7 @@ def add_workers_parser(subparsers) -> None:
     )
     add.add_argument(
         "--claude-config-dir",
-        help="this worker's own Claude login directory (create it with `workers login ID`); "
-        "see `procyon work --help`",
+        help="this worker's own Claude login directory (create it with `workers login ID`); see `procyon work --help`",
     )
     login = actions.add_parser(
         "login", help="log a worker with claude_config_dir into its own Claude account (runs `claude`)"

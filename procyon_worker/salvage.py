@@ -1,6 +1,6 @@
 """Keep the work of a PR round that was interrupted before it pushed, and hand it to the next round.
 
-A fix, fix-ci, rebase, bump or lint-repair round commits and pushes from inside the agent. When the
+A fix, fix-ci, rebase or bump round commits and pushes from inside the agent. When the
 agent dies first (the 5-hour limit, the round timeout, a stopped service), its commits and edits stay
 in the worker's checkout, and the next round of ANY kind threw them away: `prepare_checkout` forces
 the checkout back to main and cleans it, and `gh pr checkout --force` resets the PR branch to its

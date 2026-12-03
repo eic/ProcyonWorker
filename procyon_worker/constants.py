@@ -8,9 +8,7 @@ import re
 
 PROCYON = "eic/Procyon"
 
-PROCYON_OWNER = PROCYON.split("/", 1)[
-    0
-]  # base-repo owner: a bot PR is first-party iff its head lives here
+PROCYON_OWNER = PROCYON.split("/", 1)[0]  # base-repo owner: a bot PR is first-party iff its head lives here
 
 PLANS = "eic/ProcyonAnalyses"
 
@@ -43,26 +41,6 @@ MAX_REVIEW_ERRORS = 3  # per PR: after this many review rounds that ERROR withou
 # the engine ever renumbers, do_review would simply stop recognising the carve-out and go back to
 # charging, which is the pre-existing behaviour rather than a new failure mode.
 REVIEW_PROVIDER_DOWN_EXIT = 3
-
-# Progress reporting (ProcyonProgress). Pinned by SHA, not a branch: the worker's generator and the
-# merge gate in ProcyonAnalyses must run the SAME version, or the worker can emit headers the gate does
-# not recognise and every report wedges. Bump this together with the two pins in
-# ProcyonAnalyses/.github/workflows/progress-*.yml.
-PROGRESS_TTL = int(os.environ.get("PROCYON_PROGRESS_TTL", "600"))  # seconds a `due` verdict stays fresh
-# The fewest merged PRs a analysis area needs in its window before a progress report is worth writing
-# (`procyon-progress plan --min-prs`). The tool defaults to 10, which no area had reached by
-# 2026-11-08, so no report had ever landed; 5 lets the busier areas report.
-PROGRESS_MIN_PRS = int(os.environ.get("PROCYON_PROGRESS_MIN_PRS", "5"))
-MAX_PROGRESS_ERRORS = 3  # consecutive failed progress rounds before backing off
-PROGRESS_ATTEMPT_GAP = int(os.environ.get("PROCYON_PROGRESS_GAP", "28800"))  # min seconds between attempts
-# Lines of a failing `procyon-progress` subcommand echoed into the main log. The whole output is
-# saved to a file regardless; this is only how much of it a reader sees without opening that file.
-# Matches the 20 lines `agents.run_to_logfile` tails for the review engine.
-PROGRESS_TOOL_TAIL = 20
-# And a cap on each of those lines, because a line COUNT bounds nothing: a tool that dies without
-# printing a newline emits one line, and that line was reaching both the main log and the exception
-# message at its full length. Wide enough for a traceback's last line, which is the one that matters.
-PROGRESS_TOOL_LINE = 500
 
 # (the engine can't produce a review at all), stop retrying and ESCALATE —
 # a loud per-round warning + a tracking issue — since a PR that can never be
@@ -103,17 +81,18 @@ MAX_CI_PR_ATTEMPTS = 5  # per-PR lifetime backstop for red-CI fixing
 
 MAX_REBASE_ATTEMPTS = 3  # per-PR: stop trying to rebase a conflicting PR
 
-MAX_BUMP_ATTEMPTS = 3  # per-head: stop trying to green a red bump-mathlib head
+MAX_BUMP_ATTEMPTS = 3  # per-head: stop trying to green a red bump-plans head
 
 MAX_BUMP_PR_ATTEMPTS = 5  # per-PR lifetime backstop for bump fixing across heads
 
-BUMP_HEAD_PREFIX = "bump-mathlib/"  # branch prefix the review bot opens its mathlib-bump PRs on
-MAX_LINT_REPAIR_ATTEMPTS = 3  # per-head: stop trying to green a red lint-repair head
-MAX_LINT_REPAIR_PR_ATTEMPTS = 6  # per-PR lifetime backstop for lint repair across heads
-# Branch prefix of the repair PR Procyon's daily full lint (.github/workflows/lint-full.yml) opens
-# when main carries environment-lint violations that PR builds, which lint only changed modules,
-# could not see.
-LINT_REPAIR_HEAD_PREFIX = "lint-repair/"
+# Branch prefix of a PR that moves `plans.lock` forward. The worker opens these itself (see
+# plans_pin.py and do_bump); nothing else in the project does.
+BUMP_HEAD_PREFIX = "bump-plans/"
+# The file in the code repo that pins one commit of the plans repo, and the branch that commit must
+# lie on. Both are fixed by the code repo's `procyon.toml` ([plans] lock / branch).
+PLANS_LOCK = "plans.lock"
+PLANS_BRANCH = "main"
+MAX_BUMP_AUTHOR_ERRORS = 3  # consecutive failed bump-authoring rounds for one target commit, then back off
 
 # Backpressure: don't author into the selected analysis scope while this many of our PRs in that scope
 # are open. A fleet of several authoring workers, or a slow merge pipeline, may want more in flight.
@@ -280,24 +259,23 @@ PI_RUN = os.environ.get("PI_RUN", os.path.expanduser("~/.claude/skills/pi/script
 CLAUDE_CMD = os.environ.get("PROCYON_CLAUDE_CMD", "claude")
 
 
-# Task taxonomy. Every task drives a model; merge/abandon/dedup housekeeping lives in the repo's CI now.
-# `progress` writes the per-analysis STATUS.md / PROGRESS.md reports in ProcyonAnalyses.
-ALLOWED_TASKS = ["rebase", "review", "fix-ci", "fix", "bump", "progress", "analysis", "lint-repair"]
+# Task taxonomy. Every task drives a model; merge/abandon/dedup housekeeping is not the worker's.
+ALLOWED_TASKS = ["rebase", "review", "fix-ci", "fix", "bump", "analysis"]
 
 WORK_TASKS = list(ALLOWED_TASKS)
 
-# Priority for an unrestricted round. Resolve conflicts and adapt a broken Mathlib bump first, then
-# honor the project's globally paced progress reporting. The worker's fix/CI maintenance remains
+# Priority for an unrestricted round. Resolve conflicts first, then keep the plans pin current (repair
+# our red bump PR, or open one when `plans.lock` is behind), because an analysis cannot be implemented
+# until the pin reaches a commit at which its plan is active. The worker's fix/CI maintenance remains
 # ahead of fleet-wide reviews so author-action work cannot be starved by unrelated reviews. Analysis
-# is the final fallback and is handled separately after these stages. The durable attempt breaker
-# keeps a stuck or rejected progress report from burning every round.
-AUTO_STAGES = ("rebase", "bump", "lint-repair", "progress", "fix-ci", "fix", "review")
+# is the final fallback and is handled separately after these stages.
+AUTO_STAGES = ("rebase", "bump", "fix-ci", "fix", "review")
 
-# The work units that act on an EXISTING pull request, and so are the ones `--pr` can target. The two
-# left out cannot be named by a PR number at all: `progress` writes a analysis's generated reports
-# rather than touching a PR of ours, and `analysis` opens a PR that does not exist yet. Both carry a
-# pr=0 candidate, which is why no `--pr` value is allowed to be 0.
-PR_TASKS = ("rebase", "bump", "lint-repair", "fix-ci", "fix", "review")
+# The work units that act on an EXISTING pull request, and so are the ones `--pr` can target.
+# `analysis` cannot be named by a PR number at all: it opens a PR that does not exist yet, and so
+# does `bump` when it opens the bump PR rather than repairing one. Both then carry a pr=0 candidate,
+# which is why no `--pr` value is allowed to be 0.
+PR_TASKS = ("rebase", "bump", "fix-ci", "fix", "review")
 
 # The "#" shown in the survey table IS the key you press in the TUI to run one round of that kind.
 # ALLOWED_TASKS deliberately stays the stable display/key order; AUTO_STAGES is the unrestricted
@@ -306,14 +284,22 @@ KIND_KEYS = {str(i): name for i, name in enumerate(ALLOWED_TASKS, 1)}  # "1" -> 
 
 KIND_BY_NAME = {name: num for num, name in KIND_KEYS.items()}  # "rebase" -> "1", ...
 
-# Every mode runs a MODEL on third-party content, so each is eligible for the bubble sandbox
-# (opt in with --bubble; the host is the default).
+# Every mode runs a MODEL on third-party content, so each is eligible for the bubble sandbox. The
+# sandbox itself is refused for now (BUBBLE_REFUSAL below), so every round runs on the host.
 SANDBOX_DEFAULT = {t: True for t in WORK_TASKS}
-# `progress` is the exception: there is no untrusted checkout to confine. It needs `gh` against
-# ProcyonAnalyses (the bubble proxy is scoped to Procyon) and the model is handed bounded text rather
-# than a working tree to roam. Its remaining exposure — merged PR descriptions reaching the model — is
-# bounded by the merge gate, which only ever admits two markdown files in one directory.
-SANDBOX_DEFAULT["progress"] = False
+
+# `--bubble` runs a round inside a bubble container (https://github.com/kim-em/bubble), which is built
+# around a Lean toolchain image. That path has not been adapted or run for Procyon, where the round
+# itself has to start the container its plan pins. Every way of asking for it is refused with this one
+# message, before any work starts: the `--bubble` flag, PROCYON_SANDBOX=bubble, `sandbox = "bubble"`
+# in workers.toml (and `workers add --bubble` / `--sandbox bubble`), and the dashboard's [b] toggle.
+BUBBLE_REFUSAL = (
+    "the bubble sandbox is not available in the Procyon worker yet: bubble is built around a Lean "
+    "toolchain image, and that path has not been adapted or run for Procyon, where a round has to "
+    "start the container its plan pins. Rounds run on the host with your credentials; drop --bubble "
+    '(and unset PROCYON_SANDBOX, and remove `sandbox = "bubble"` from workers.toml). '
+    "See docs/upstream.md and docs/sandbox.md."
+)
 
 
 AGENTS = ["auto", "codex", "claude", "kiro", "deepseek", "minimax", "gemini", "local"]

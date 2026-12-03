@@ -155,10 +155,9 @@ def main():
     # The hook is wired only where an agent edits the host checkout.
     src = (REPO / "procyon_worker" / "work_units.py").read_text()
     check("review is not in scope", "review" not in tc.work_units.FILE_CHANGE_STAGES)
-    check("progress is not in scope", "progress" not in tc.work_units.FILE_CHANGE_STAGES)
     check(
         "analysis and the fix-likes are",
-        {"analysis", "fix", "fix-ci", "rebase", "bump", "lint-repair"} == tc.work_units.FILE_CHANGE_STAGES,
+        {"analysis", "fix", "fix-ci", "rebase", "bump"} == tc.work_units.FILE_CHANGE_STAGES,
     )
     check("a bubble round is skipped", "stage in FILE_CHANGE_STAGES and not bubble" in src)
     check(

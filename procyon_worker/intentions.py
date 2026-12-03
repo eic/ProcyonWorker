@@ -15,7 +15,7 @@ import json
 import re
 from dataclasses import dataclass
 
-from .config import log, analysis_extra_identities
+from .config import analysis_extra_identities, log
 from .constants import PLANS
 from .github import GitHub, me
 

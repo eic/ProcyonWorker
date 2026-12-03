@@ -5,7 +5,7 @@ the driver loop); `procyon status` prints the read-only survey.
 
 The worker acts on eic/Procyon as the authenticated `gh` account, and treats that
 account's own PRs as the ones it tends. Each round does exactly ONE unit of work, chosen in
-priority order: rebase -> bump -> lint-repair -> progress -> fix-ci -> fix -> review -> analysis.
+priority order: rebase -> bump -> fix-ci -> fix -> review -> analysis.
 
 This package was split from a single-file script for navigability. The split is behaviour-
 preserving. For both the test harness (which reaches `procyon_worker.<NAME>`) and the historical

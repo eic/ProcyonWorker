@@ -137,9 +137,7 @@ check(
     == (f"{nrp}/artifacts", f"{nrp}/revisions"),
 )
 check("cache does not use the r2.dev development URL", "r2.dev" not in tc.PROCYON_CACHE_ARTIFACT_URL)
-check(
-    "cache does not use the dead custom domain", "procyonproject.org" not in tc.PROCYON_CACHE_ARTIFACT_URL
-)
+check("cache does not use the dead custom domain", "procyonproject.org" not in tc.PROCYON_CACHE_ARTIFACT_URL)
 
 
 # A bucket with public access switched off answers 401/403 for every path, root included, so no revision

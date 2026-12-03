@@ -347,7 +347,9 @@ def test_launch_cmd_skip_tristate():
     """launch_cmd embeds the raw skip value verbatim: omitted when None, but an explicit empty string
     is preserved so a copied command clears an inherited PROCYON_ANALYSIS_SKIP."""
     check("None skip omits the flag", "--analysis-skip" not in tc.launch_cmd(None, "auto", False, False, None, None))
-    check("empty skip is preserved", tc.launch_cmd(None, "auto", False, False, None, "")[-2:] == ["--analysis-skip", ""])
+    check(
+        "empty skip is preserved", tc.launch_cmd(None, "auto", False, False, None, "")[-2:] == ["--analysis-skip", ""]
+    )
     check(
         "non-empty skip passed through",
         tc.launch_cmd(None, "auto", False, False, None, "a,b")[-2:] == ["--analysis-skip", "a,b"],
@@ -409,9 +411,7 @@ def test_dashboard_uses_saved_pref():
             cfg, {"model": "auto", "bubble": False, "analysis_only": "topology", "analysis_skip": "algebra"}
         )
         tc._dashboard_app(cfg, loader=loader)  # runs the saved-pref restore
-        check(
-            "dashboard applied the saved only to the env", os.environ.get("PROCYON_ANALYSIS_ONLY") == "topology"
-        )
+        check("dashboard applied the saved only to the env", os.environ.get("PROCYON_ANALYSIS_ONLY") == "topology")
         check("dashboard applied the saved skip to the env", os.environ.get("PROCYON_ANALYSIS_SKIP") == "algebra")
     finally:
         os.environ.pop("PROCYON_ANALYSIS_ONLY", None)
@@ -437,9 +437,7 @@ async def test_skip_dashboard():
             await await_survey(app, pilot)
             app._apply_skip("topology, algebra,, topology")  # exercise the apply path directly
             await pilot.pause(0.05)
-        check(
-            "skip env normalized (deduped, sorted)", os.environ.get("PROCYON_ANALYSIS_SKIP") == "algebra,topology"
-        )
+        check("skip env normalized (deduped, sorted)", os.environ.get("PROCYON_ANALYSIS_SKIP") == "algebra,topology")
         check("analysis row skip updated immediately", app.sv.analysis_skip == ["algebra", "topology"])
         saved = json.loads(tc._prefs_path(cfg).read_text())
         check("prefs persisted user-chosen skip", saved.get("analysis_skip") == "algebra,topology")

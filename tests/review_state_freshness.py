@@ -38,9 +38,7 @@ def check(name, got, want):
 
 def board(head="abc123"):
     """A scoreboard comment shaped exactly like the engine's: the marker, then the meta blob."""
-    return {
-        "body": "<!--procyon-scoreboard--><!--procyon-meta:v1 " + json.dumps({"head_sha": head}) + "-->"
-    }
+    return {"body": "<!--procyon-scoreboard--><!--procyon-meta:v1 " + json.dumps({"head_sha": head}) + "-->"}
 
 
 def marker(head, provider, expires_at):

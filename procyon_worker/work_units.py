@@ -11,7 +11,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,40 +42,35 @@ from .config import (
     Config,
     Die,
     NoProgress,
+    analysis_areas,
+    analysis_skip,
     is_git_url,
     log,
     one_line,
     respect_claims,
-    analysis_areas,
-    analysis_skip,
     warn_red,
 )
 from .constants import (
     AGENT_NAMES,
     AUTO_STAGES,
-    CLAIM_TTL_S,
     CONTEST_CLAIM_TTL,
-    PROCYON,
-    EX_NOPROGRESS,
     MAX_BUMP_ATTEMPTS,
     MAX_INFRA_REFUNDS,
     MAX_OPEN_PRS,
     OPENROUTER_MODELS,
+    PLANS,
     PR_TASKS,
-    PROGRESS_MIN_PRS,
-    PROGRESS_TOOL_LINE,
-    PROGRESS_TOOL_TAIL,
+    PROCYON,
     REVIEW,
     REVIEW_AFFINITY_GRACE_S,
     REVIEW_DAILY_CAP,
     REVIEW_PROVIDER_DOWN_EXIT,
-    PLANS,
     SANDBOX_DEFAULT,
 )
 from .fix_context import fix_round_subs
-from .github import GitHub, GitHubError, claims_repo, ensure_fork, gh_run, me
+from .github import GitHub, GitHubError, ensure_fork, gh_run, me
 from .intentions import administrative_hold_avoid_list, claimed_avoid_list
-from .paths import CLAIM_SH, HERE
+from .paths import HERE
 from .quota import CLAUDE_SPEND_JOURNAL_ENV, Quota, _unavail_reason, claude_spend_journal, mirror_creds
 from .review_diagnostics import (
     clear_review_failure,
@@ -93,10 +87,8 @@ from .survey import (
     Candidate,
     Counters,
     Survey,
-    bust_progress_cache,
     fix_disposition,
     prioritize_review_candidates,
-    progress_argv,
     spread_candidates,
     survey,
 )
@@ -299,11 +291,12 @@ def focus_prs(sv: Survey, opts) -> None:
     really is, so `--review-min-queue 3` still means "three PRs are awaiting review" rather than
     "three of the ones you named are".
 
-    Only the stages that act on an existing PR survive (PR_TASKS). `progress` and `analysis` are not
-    about a PR of ours at all — they carry a pr=0 candidate, which no `--pr` value may be — so a
-    targeted round does not do them: the operator asked for these PRs, and quietly authoring an
-    unrelated analysis PR instead would be the wrong answer to that request. (`analysis` is dispatched
-    outside the candidate lists; run_round skips it.)
+    Only the stages that act on an existing PR survive (PR_TASKS), and of those only candidates that
+    name one. `analysis`, and a `bump` that would OPEN the bump PR, are not about an existing PR at
+    all — they carry a pr=0 candidate, which no `--pr` value may be — so a targeted round does not do
+    them: the operator asked for these PRs, and quietly authoring an unrelated PR instead would be
+    the wrong answer to that request. (`analysis` is dispatched outside the candidate lists;
+    run_round skips it.)
 
     Whatever is left with nothing to do is explained PR by PR. The list is as long as the operator's
     own, so this is bounded output, and it is the signal they actually asked for.
@@ -445,8 +438,8 @@ def run_round(w: Worker, opts: RoundOpts) -> int:
     focus_prs(sv, opts)
 
     # The cascade: first actionable stage wins, does ONE unit, returns its rc. A candidate that is
-    # claimed elsewhere is skipped to the next one (COOP dedup); progress also returns None when its
-    # fresh plan re-check finds the cached due verdict stale, so useful lower-priority work still runs.
+    # claimed elsewhere is skipped to the next one (COOP dedup); bump also returns None when its
+    # fresh re-check finds the pin level or a bump PR already open, so lower-priority work still runs.
     declined: list[tuple[str, int]] = []
     for stage in AUTO_STAGES:
         if not want(opts.only, stage):
@@ -472,8 +465,8 @@ def run_round(w: Worker, opts: RoundOpts) -> int:
     scope = f"--only={','.join(opts.only) or '(all)'}"
     if targets:
         # focus_prs explains every target it left with no candidate, but a target whose candidate was
-        # OFFERED to dispatch and turned down (a peer holds its claim, or progress's fresh re-check
-        # went stale) has had nothing said about it yet. Say it here rather than let the summary point
+        # OFFERED to dispatch and turned down (a peer holds its claim, or a fresh re-check found it
+        # stale) has had nothing said about it yet. Say it here rather than let the summary point
         # at a reason that was never printed.
         for stage, pr in declined:
             log(f"  --pr #{pr}: {stage} candidate was offered but not taken (claimed by a peer, or re-checked stale)")
@@ -486,16 +479,12 @@ def run_round(w: Worker, opts: RoundOpts) -> int:
 
 # Authoring/fixing stages whose success MUST leave a mark on GitHub (a push, a new PR, or — for a
 # contested fix — a comment). `review` is excluded: it posts a scoreboard and its rc is the engine's.
-# `progress` is excluded too, and for a sharper reason: _progress_snapshot looks for a mark in
-# PROCYON, and a progress round's PR lands in ProcyonAnalyses, so the guard would report "nothing
-# landed" on every successful report. Its postcondition is `procyon-progress apply`'s own exit code,
-# which already distinguishes opened / already-in-flight / already-merged.
-PROGRESS_GUARDED = {"rebase", "fix", "fix-ci", "bump", "lint-repair", "analysis"}
+PROGRESS_GUARDED = {"rebase", "fix", "fix-ci", "bump", "analysis"}
 
 
-# Stages whose agent edits the checkout. `review` and `progress` do not, and a bubble round works
-# inside the container, so the host checkout would say nothing about it either way.
-FILE_CHANGE_STAGES = {"rebase", "fix", "fix-ci", "bump", "lint-repair", "analysis"}
+# Stages whose agent edits the checkout. `review` does not, and a bubble round works inside the
+# container, so the host checkout would say nothing about it either way.
+FILE_CHANGE_STAGES = {"rebase", "fix", "fix-ci", "bump", "analysis"}
 _MAX_CHANGED_FILES = 25
 
 
@@ -650,10 +639,10 @@ def _still_actionable(stage: str, w: Worker, sv: Survey, c: Candidate) -> bool:
     the cost is a couple of calls rather than one per open PR.
 
     Declining returns None from dispatch, which is the cascade's existing "offered but not taken, try
-    the next candidate" path — the same one a peer's branch claim and progress's fresh re-check use.
+    the next candidate" path — the same one a peer's branch claim and bump's fresh re-check use.
 
     Only the stages whose actionability comes from REVIEW state need this: rebase reads `mergeable`,
-    fix-ci and bump read the build, and analysis/progress have no PR to re-read.
+    fix-ci and bump read the build (or the plans pin), and analysis has no PR to re-read.
 
     Every read here is FORCED past the cache rather than arranged by busting it first. Busting and then
     reading normally looks equivalent and is not: the cache directory is shared with `status` and the
@@ -806,8 +795,6 @@ def dispatch(stage: str, w: Worker, sv: Survey, c: Candidate, opts: RoundOpts) -
         "fix-ci": do_fix_ci,
         "rebase": do_rebase,
         "bump": do_bump,
-        "lint-repair": do_lint_repair,
-        "progress": do_progress,
         "analysis": do_analysis,
     }[stage]
     # Announce the round up front so the log says what was chosen, on which PR (as a clickable URL),
@@ -817,8 +804,6 @@ def dispatch(stage: str, w: Worker, sv: Survey, c: Candidate, opts: RoundOpts) -
         what = f"PR #{c.pr}  https://github.com/{PROCYON}/pull/{c.pr}"
     elif stage == "analysis":
         what = f"new PR (area: {c.reason or 'any'})"
-    elif stage == "progress":
-        what = c.reason or "analysis progress report"
     else:
         what = c.reason or (c.head[:12] if c.head else "")
     if stage == "review":
@@ -1267,321 +1252,6 @@ def do_bump(w, sv, c, opts, bubble) -> int | None:
     for key in keys:
         w.counters.incr(key)
     return _do_fixlike(w, sv, c, opts, bubble, prompt_file="bump.md", label="bump", charged=keys)
-
-
-def do_lint_repair(w, sv, c, opts, bubble) -> int | None:
-    """Green a red lint-repair PR (Procyon's daily full lint found violations on main that PR builds
-    could not see). Same shape as a bump: claim the branch, check the PR out, drive the agent on
-    prompts/lint-repair.md to fix Procyon/ until the PR's full lint passes."""
-    pr, head = c.pr, c.head
-    keys = (f"lint-repair-{pr}-{head[:12]}", f"lint-repair-pr-{pr}")  # counted up front, as for bump
-    for key in keys:
-        w.counters.incr(key)
-    return _do_fixlike(w, sv, c, opts, bubble, prompt_file="lint-repair.md", label="lint-repair", charged=keys)
-
-
-def do_progress(w, sv, c, opts, bubble) -> int | None:
-    """Write the per-analysis progress report: STATUS.md + PROGRESS.md, as a PR to ProcyonAnalyses.
-
-    The division of labour is the point of this kind. Every decision and every mechanical step is
-    `procyon-progress`, a tested tool: it picks the analysis and the commit window, extracts from git
-    the declarations that actually landed, writes both files, and opens the pull request. The model is
-    handed a bounded context and asked for prose, nothing else — it never touches git or the API.
-
-    Unlike the other kinds this does not run in a bubble (see SANDBOX_DEFAULT). There is no untrusted
-    checkout to confine: the tool needs `gh` against a repo the bubble proxy does not cover, and the
-    model is given text rather than a working tree to roam. The prompt-injection exposure that remains
-    — merged PR descriptions reaching the model — is bounded by the merge gate, which only ever admits
-    two markdown files in one directory.
-    """
-    # ONE global claim, not one per area: the decision itself (which analysis is busiest) is global, so
-    # two workers must not be choosing at the same moment. `claim.sh` takes arbitrary keys, so this uses
-    # a bare `progress` key rather than Claims.begin_branch_work, which is branch-shaped and also sets
-    # push-arbiter env this kind has no use for.
-    #
-    # This is [COOP] dedup only, and deliberately so: the guarantees that actually hold are GitHub-side
-    # — `plan` refuses an area with an open progress PR, and the branch name is a pure function of the
-    # window so `apply` reconciles with whatever already exists. The claim just stops two workers paying
-    # a model for the same report in the same minute, so a claim error proceeds rather than aborting.
-    claim_env = {**os.environ, "CLAIM_REPO": claims_repo()}
-    rc_claim = subprocess.run(
-        [CLAIM_SH, "acquire", "progress", str(CLAIM_TTL_S)], capture_output=True, env=claim_env
-    ).returncode
-    if rc_claim == 1:
-        log("progress: another worker holds the progress claim — skipping (COOP dedup)")
-        return None
-    claimed = rc_claim == 0
-    if not claimed:
-        log(
-            f"progress: claim acquire errored (rc={rc_claim}) against {claim_env['CLAIM_REPO']} — proceeding "
-            f"unclaimed. If this repeats, this account cannot push there; set CLAIM_REPO=<a repo your whole "
-            f"fleet can push to> to pick the namespace yourself."
-        )
-    try:
-        return _do_progress_inner(w, opts)
-    finally:
-        if claimed:
-            subprocess.run([CLAIM_SH, "release", "progress"], capture_output=True, env=claim_env)
-
-
-_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
-
-
-def _clip(line: str) -> str:
-    """One line of third-party output, made safe to put in front of a terminal.
-
-    Control bytes are stripped rather than passed through: this text reaches a tty, and an escape
-    sequence in a tool's output must not be able to move the cursor or set a title in the operator's
-    terminal. The length cap is what keeps a newline-free megabyte from becoming a megabyte-long log
-    line -- a line COUNT bounds nothing when the output contains no newlines.
-    """
-    clean = _CONTROL_RE.sub("", line)
-    return clean if len(clean) <= PROGRESS_TOOL_LINE else clean[:PROGRESS_TOOL_LINE] + " …[truncated]"
-
-
-def _best_effort_log(msg: str) -> None:
-    """`log`, for diagnostics that must not become the failure they are describing.
-
-    The disk that could not take the subsidiary log is usually the disk the main log is on, so the
-    write that reports "could not save the output" is itself likely to raise -- and that exception
-    would propagate in place of the tool failure we were called to explain.
-    """
-    try:
-        log(msg)
-    except (OSError, UnicodeError):
-        pass
-
-
-def _progress_tool_failed(w, sub: str, proc) -> str:
-    """Persist a failing `procyon-progress <sub>`'s WHOLE output; return the reason to raise Die with.
-
-    These three subcommands must be captured rather than inherited — `prompt`'s stdout IS the prompt,
-    and `plan`'s carries the verdict — so on failure their output only exists in this process. It used
-    to be sliced to a few hundred characters straight into the main log, which cuts a Python traceback
-    off inside its FIRST frame: what got written down was the entry point and a path, never the
-    exception. A five-day reporting outage was diagnosed by re-running `plan` by hand, because the
-    error that caused it had been thrown away every time it happened.
-
-    Same convention as the review engine's per-review log (`agents.run_to_logfile`): the detail goes to
-    a file beside the round's other logs, the main log gets the last few lines and a pointer, and the
-    Die message carries the one line most likely to name the cause.
-    """
-    # Labelled sections, not concatenation. `plan` puts its verdict on stdout and its traceback on
-    # stderr, and joining them directly fuses the last line of one onto the first line of the other
-    # whenever the first does not end in a newline — inventing a line that neither stream contains.
-    saved = (
-        "".join(
-            f"=== {name} ===\n{text if text.endswith(chr(10)) else text + chr(10)}"
-            for name, text in (("stdout", proc.stdout or ""), ("stderr", proc.stderr or ""))
-            if text
-        )
-        or "(no output)\n"
-    )
-
-    where = ""
-    try:
-        w.cfg.logdir.mkdir(parents=True, exist_ok=True)
-        # `mkstemp` rather than a timestamped name, for two reasons at once. It creates the file 0600,
-        # and this one keeps a third-party tool's output verbatim -- a traceback does not print the
-        # environment, but nothing here can promise the tool never will, and the private copy is the
-        # one place the unabridged text has to live. And it cannot collide: `strftime` resolves to the
-        # second, so two failures inside one second shared a name and the first was simply lost.
-        fd, name = tempfile.mkstemp(
-            dir=w.cfg.logdir, prefix=f"progress-{sub}-{time.strftime('%Y%m%d-%H%M%S')}-", suffix=".log"
-        )
-        with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as f:
-            f.write(saved)
-        logf = Path(name)
-        where = f"; full output → {logf}"
-    except OSError as exc:  # a log we cannot write must never replace the error we were reporting
-        _best_effort_log(f"  progress: could not save the {sub} output ({exc})")
-
-    # Bound what reaches the main log and the exception, in CHARACTERS as well as lines. A tool that
-    # dies without printing a newline produces exactly one line, so a line count alone bounds nothing:
-    # a megabyte of output became a megabyte-long log call and a megabyte-long Die message.
-    lines = (saved.splitlines() or [""])[-PROGRESS_TOOL_TAIL:]
-    _best_effort_log(f"  progress: procyon-progress {sub} exited {proc.returncode}; last lines:")
-    for line in lines:
-        _best_effort_log("    " + _clip(line))
-    # The LAST non-empty line: for a traceback that is the exception itself, which the leading frames
-    # never name. Anything shorter than a tail loses it, which is exactly how this went undiagnosed.
-    summary = next((s.strip() for s in reversed(saved.splitlines()) if s.strip()), "")
-    return f"procyon-progress {sub} failed (rc={proc.returncode}): {_clip(summary)}{where}"
-
-
-def _do_progress_inner(w, opts) -> int | None:
-    # Record the ATTEMPT before anything fallible. The cadence check keys on the last *landed* report,
-    # so without this a run that dies (or whose PR is later rejected) looks due again on the very next
-    # round, for ever.
-    w.counters.write("progress-attempt-ts", int(time.time()))
-
-    # A writable clone with a real `origin/main`, not the depth-1 throwaway mirror `fetch_ref` makes:
-    # `apply` branches from origin/main and pushes. The analysis repo is small, so a full clone is cheap.
-    plans_dir = w.cfg.state / "progress" / "analysis"
-    if (plans_dir / ".git").is_dir():
-        ok = (
-            subprocess.run(["git", "-C", str(plans_dir), "fetch", "-q", "origin"]).returncode == 0
-            and subprocess.run(
-                ["git", "-C", str(plans_dir), "checkout", "-q", "-f", "-B", "main", "origin/main"]
-            ).returncode
-            == 0
-        )
-        subprocess.run(["git", "-C", str(plans_dir), "clean", "-fdxq"])
-        if not ok:
-            raise Die(f"refreshing {plans_dir} failed")
-    else:
-        plans_dir.parent.mkdir(parents=True, exist_ok=True)
-        if subprocess.run(["git", "clone", "-q", f"https://github.com/{PLANS}", str(plans_dir)]).returncode:
-            raise Die(f"cloning {PLANS} failed")
-
-    # `plan` and `facts` read Procyon history, so they need the full-history checkout, not a shallow one.
-    if not prepare_checkout(w.cfg):
-        raise Die("checkout failed")
-
-    work = w.cfg.state / "progress" / "work"
-    work.mkdir(parents=True, exist_ok=True)
-    plan_file = work / "plan.json"
-    prompt_file = work / "progress-prompt.md"
-    facts_file = work / "facts.json"
-    status_body = work / "status-body.md"
-    section_body = work / "section-body.md"
-    for stale in (status_body, section_body):
-        stale.unlink(missing_ok=True)  # never ship a previous round's prose
-
-    def run_tool(*args: str, capture: bool = False):
-        # `errors="replace"`: text mode decodes strictly by default, so a tool that emits one invalid
-        # byte raises UnicodeDecodeError inside subprocess.run — before there is a CompletedProcess to
-        # inspect. The failure would then skip the counter, the saved output and the Die path entirely,
-        # and surface as a bare decode error naming nothing. Mojibake beats losing the diagnostic.
-        log(f"  $ procyon-progress {args[0]} …")
-        return subprocess.run(
-            progress_argv(w.cfg.state, *args),
-            capture_output=capture,
-            text=True,
-            errors="replace",
-            timeout=1800,
-        )
-
-    # `plan` reads the docs-tracking ref (`origin/docgen`) and refuses when the documentation was built
-    # from a commit that ref does not reach, so a stale copy of it reads as "not due". Refresh exactly
-    # that ref; a failure is logged and `plan` decides with what is there.
-    try:
-        fetched = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(w.cfg.checkout),
-                "fetch",
-                "-q",
-                "origin",
-                "+refs/heads/docgen:refs/remotes/origin/docgen",
-            ],
-            capture_output=True,
-            text=True,
-            errors="replace",
-            timeout=300,
-        )
-        failure = "" if fetched.returncode == 0 else (fetched.stderr.strip() or "no output")
-    except (OSError, subprocess.TimeoutExpired) as e:
-        failure = type(e).__name__
-    if failure:
-        log(f"  progress: could not refresh origin/docgen ({_clip(failure)})")
-
-    # 1) The decision, re-run from FRESH state now that the claim is held — never from the survey's
-    #    cached verdict, which is up to PROGRESS_TTL old and says nothing about which area won.
-    proc = run_tool(
-        "plan",
-        "--plans-dir",
-        str(plans_dir),
-        "--code-dir",
-        str(w.cfg.checkout),
-        "--min-prs",
-        str(PROGRESS_MIN_PRS),
-        "--out",
-        str(plan_file),
-        capture=True,
-    )
-    if proc.returncode == EX_NOPROGRESS:
-        log(f"progress: nothing due after re-checking: {(proc.stderr or proc.stdout or '').strip()}")
-        bust_progress_cache(w.cfg)
-        return None
-    if proc.returncode != 0:
-        w.counters.incr("progress-err")
-        raise Die(_progress_tool_failed(w, "plan", proc))
-    plan = json.loads(plan_file.read_text())
-    log(f"progress: {plan['analysis']} — {len(plan['prs'])} PR(s), {plan['from_sha'][:7]}..{plan['to_sha'][:7]}")
-
-    # 2) Ground truth from git, so the prose can be checked against what really landed.
-    if (
-        run_tool(
-            "facts", "--plan", str(plan_file), "--code-dir", str(w.cfg.checkout), "--out", str(facts_file)
-        ).returncode
-        != 0
-    ):
-        w.counters.incr("progress-err")
-        raise Die("procyon-progress facts failed")
-
-    # 3) The only model step: two prose bodies. The prompt forbids touching anything else.
-    #
-    # The prompt comes from ProcyonProgress, not from this repository. It used to live in both, the
-    # copies drifted, and a fix to report length was very nearly made to the one nothing read. Serving
-    # it from the pinned build keeps the words a model is given and the checks its output must pass as
-    # one versioned thing. No new failure mode: `plan` and `facts` above already ran from that build.
-    proc = run_tool("prompt", "progress", capture=True)
-    if proc.returncode != 0 or not proc.stdout.strip():
-        w.counters.incr("progress-err")
-        raise Die(_progress_tool_failed(w, "prompt", proc))
-    prompt_file.write_text(proc.stdout, encoding="utf-8")
-    prompt = fill_prompt(
-        prompt_file,
-        PLANS=plan["analysis"],
-        PLANS_DIR=str(plans_dir),
-        PLAN_FILE=str(plan_file),
-        FACTS_FILE=str(facts_file),
-        STATUS_OUT=str(status_body),
-        SECTION_OUT=str(section_body),
-        AGENT=opts.agent_name,
-    )
-    rc = run_agent_host(work, prompt, opts.work_model, w.cfg.logdir)
-    if rc != 0:
-        w.counters.incr("progress-err")
-        raise Die(f"the writing agent exited {rc}")
-    for f in (status_body, section_body):
-        if not f.is_file() or not f.read_text().strip():
-            w.counters.incr("progress-err")
-            raise Die(f"the agent did not write {f.name}")
-
-    # 4) Everything mechanical: render, validate, commit, push, open the PR. `apply` is idempotent and
-    #    resumable, so a retry after an interrupted run converges rather than duplicating.
-    proc = run_tool(
-        "apply",
-        "--plan",
-        str(plan_file),
-        "--status-body",
-        str(status_body),
-        "--section-body",
-        str(section_body),
-        "--plans-dir",
-        str(plans_dir),
-        capture=True,
-    )
-    out = ((proc.stdout or "") + (proc.stderr or "")).strip()
-    # A failure logs its own tail and saves the whole output, so it must be handled BEFORE the
-    # excerpt below — otherwise the same text lands in the log twice, once uselessly clipped.
-    if proc.returncode not in (0, EX_NOPROGRESS):
-        w.counters.incr("progress-err")
-        raise Die(_progress_tool_failed(w, "apply", proc))
-    log(out[:600])  # `apply`'s own output is a handful of one-liners; the PR url is the one that matters
-    if proc.returncode == EX_NOPROGRESS:
-        bust_progress_cache(w.cfg)
-        raise NoProgress("progress: this window is already in flight or already landed")
-
-    # A report landed (as a PR). Clear the error streak, and drop the cached "due" verdict immediately:
-    # otherwise this same worker would still read `due` from cache on its next round, minutes from now,
-    # and open a second report before the first one merged.
-    w.counters.write("progress-err", 0)
-    bust_progress_cache(w.cfg)
-    return 0
 
 
 # The rubric text an author is judged against, concatenated into one file. Eleven separate reads is a

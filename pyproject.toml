@@ -28,7 +28,6 @@ classifiers = [
     "Topic :: Software Development :: Build Tools",
 ]
 dependencies = [
-    "procyon-progress>=0.1.0",
     "rich>=13",
     "textual>=8,<9",
 ]

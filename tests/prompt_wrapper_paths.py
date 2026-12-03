@@ -18,7 +18,7 @@ This harness pins the four properties that keep that true:
      passes — a leaked `__BIN__/git-safe-push` is the very failure being fixed.
   4. The bump and CI-repair prompts run the expired-shim gate and tell the worker how to migrate.
   5. `fill_prompt` raises on an unfilled placeholder in a bundled prompt, and stays quiet for a
-     prompt served from elsewhere (ProcyonProgress owns the progress prompt's placeholder set).
+     prompt served from elsewhere (only the bundled prompts' placeholder sets are ours to check).
 
 Exit 0 = all assertions hold; 1 = a mismatch.
 """
@@ -45,7 +45,6 @@ CALL_SITES = {
     "fix-ci.md": dict(PR=123, AGENT="Claude Code", BIN="/bin", BUILD="", BUILD_NOTE=""),
     "rebase.md": dict(PR=123, AGENT="Claude Code", BIN="/bin", BUILD="", BUILD_NOTE=""),
     "bump.md": dict(PR=123, AGENT="Claude Code", BIN="/bin", BUILD="", BUILD_NOTE=""),
-    "lint-repair.md": dict(PR=123, AGENT="Claude Code", BIN="/bin", BUILD="", BUILD_NOTE=""),
     "analysis.md": dict(
         ONLY="CFSGStatement",
         SKIP="none",
@@ -149,7 +148,9 @@ def main():
         check("an untrusted claim containing __WORD__ does not abort the round", False)
     # A value carrying a regex replacement escape is taken literally.
     esc = dict(CALL_SITES["analysis.md"], CLAIMED=r"\g<0> and \1 and \\")
-    check("a claim with regex escapes is literal", r"\g<0> and \1 and \\" in fill_prompt(PROMPTS / "analysis.md", **esc))
+    check(
+        "a claim with regex escapes is literal", r"\g<0> and \1 and \\" in fill_prompt(PROMPTS / "analysis.md", **esc)
+    )
 
     # 6) The guard fires for our prompts and stays out of the way for a foreign one.
     try:
@@ -158,7 +159,7 @@ def main():
     except tc.config.Die as e:
         check("fill_prompt rejects an unfilled bundled placeholder", "__BIN__" in str(e))
     with tempfile.TemporaryDirectory() as d:
-        foreign = Path(d) / "progress.md"
+        foreign = Path(d) / "elsewhere.md"
         foreign.write_text("write __STATUS_OUT__ from __FACTS_FILE__\n")
         try:
             out = fill_prompt(foreign, STATUS_OUT="/tmp/s")

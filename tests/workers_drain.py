@@ -304,8 +304,7 @@ try:
         stopped_at=time.time() - 60,
     )
     config.write_text(
-        config.read_text()
-        + '\n[[workers]]\nid = "racer"\n\n[workers.env]\nPROCYON_TEST_RUNNER_STARTUP_DELAY = "2"\n'
+        config.read_text() + '\n[[workers]]\nid = "racer"\n\n[workers.env]\nPROCYON_TEST_RUNNER_STARTUP_DELAY = "2"\n'
     )
     check("a slowly starting worker comes up", bool(wait_for(lambda: events("racer"))), True)
     first = wrapper("racer")

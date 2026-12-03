@@ -87,9 +87,7 @@ def test_ensure_fork():
     check("ensure_fork: existing fork resolved by parent", run_ensure_fork(sc) == FORK)
 
     # resolve-by-parent: a same-named repo whose parent is someone ELSE is not our fork
-    tc.github.gh_run = fake_gh(
-        {"repo_list": lambda: _repo_list_json("SomeoneElse", "Procyon", "alice/Procyon")}
-    )
+    tc.github.gh_run = fake_gh({"repo_list": lambda: _repo_list_json("SomeoneElse", "Procyon", "alice/Procyon")})
     check("ensure_fork: wrong-parent same-name not matched", tc.github._find_fork() is None)
 
     # no fork yet -> create, then resolve (the list flips to the real fork after `gh repo fork`)
@@ -136,9 +134,7 @@ def test_fixlike():
     check("fixlike: deleted head -> skip (None, no bubble)", rc is None and not called)
 
     # valid fork head -> bubble gets allow_push=<head owner/repo>, target the PR
-    pr_ok = types.SimpleNamespace(
-        number=7, head_owner="alice", head_repo="Procyon", head_ref="analysis/x", head="dead"
-    )
+    pr_ok = types.SimpleNamespace(number=7, head_owner="alice", head_repo="Procyon", head_ref="analysis/x", head="dead")
     sv = types.SimpleNamespace(open_prs=[pr_ok])
     c = types.SimpleNamespace(pr=7, head="dead")
     cap = {}

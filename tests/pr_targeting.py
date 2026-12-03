@@ -108,9 +108,7 @@ check(
     True,
 )
 os.environ["PROCYON_PR"] = "nope"
-check(
-    "a bad environment value names itself", "$PROCYON_PR" in (raises_exit(tc.resolve_pr_targets, []) or ""), True
-)
+check("a bad environment value names itself", "$PROCYON_PR" in (raises_exit(tc.resolve_pr_targets, []) or ""), True)
 os.environ["PROCYON_PR"] = ",,"
 check(
     "an environment value that names nothing is refused",
@@ -137,11 +135,6 @@ check(
     True,
 )
 check(
-    "--only progress,analysis is refused too",
-    raises_exit(tc.raise_on_untargetable_tasks, (412,), ["progress", "analysis"]) is not None,
-    True,
-)
-check(
     "one PR work unit among them is enough",
     raises_exit(tc.raise_on_untargetable_tasks, (412,), ["analysis", "fix"]),
     None,
@@ -149,7 +142,7 @@ check(
 
 
 # --- focus_prs: a filter, never an override -------------------------------------------------------
-def survey_with(*, actionable=None, suppressed=None, progress_due=False):
+def survey_with(*, actionable=None, suppressed=None, bump_due=False):
     """A Survey holding the given {stage: [pr, ...]} candidates."""
     sv = tc.Survey(worker_id="t")
     for stage, prs in (actionable or {}).items():
@@ -158,8 +151,9 @@ def survey_with(*, actionable=None, suppressed=None, progress_due=False):
         sv.kind(stage).suppressed += [
             tc.Candidate(n, f"head{n}", f"{stage} at head", attempts=3, budget=3) for n in prs
         ]
-    if progress_due:
-        sv.progress.actionable.append(tc.Candidate(0, "", "8h cadence due"))
+    if bump_due:
+        # Opening the bump PR names no existing PR: its candidate carries pr=0.
+        sv.bump.actionable.append(tc.Candidate(0, "c0ffee", "plans.lock is behind"))
     return sv
 
 
@@ -176,11 +170,11 @@ def focused(sv, opts):
     return {s: [c.pr for c in sv.kind(s).actionable] for s in tc.AUTO_STAGES if sv.kind(s).actionable}
 
 
-sv = survey_with(actionable={"review": [1, 2, 3], "fix": [2, 4]}, progress_due=True)
+sv = survey_with(actionable={"review": [1, 2, 3], "fix": [2, 4]}, bump_due=True)
 check(
     "no --pr -> every stage untouched",
     focused(sv, Opts()),
-    {"progress": [0], "fix": [2, 4], "review": [1, 2, 3]},
+    {"bump": [0], "fix": [2, 4], "review": [1, 2, 3]},
 )
 
 sv = survey_with(actionable={"review": [1, 2, 3], "fix": [2, 4], "fix-ci": [5], "rebase": [2]})
@@ -190,8 +184,8 @@ check(
     {"rebase": [2], "fix-ci": [5], "fix": [2], "review": [2]},
 )
 
-sv = survey_with(actionable={"review": [1]}, progress_due=True)
-check("progress names no PR, so a targeted round drops it", focused(sv, Opts(prs=[1])), {"review": [1]})
+sv = survey_with(actionable={"review": [1]}, bump_due=True)
+check("opening a bump PR names no PR, so a targeted round drops it", focused(sv, Opts(prs=[1])), {"review": [1]})
 
 # The core promise: naming a PR cannot resurrect it. A candidate the survey suppressed (its attempt
 # budget spent) stays suppressed, and nothing is promoted into an actionable list.
@@ -373,8 +367,8 @@ check("...having explained #99 by name", said("--pr #99:"), True)
 units, why = round_over(lambda: survey_with(), opts_for())
 check("without --pr the round still falls through to analysis", units, [("analysis", 0)])
 
-units, why = round_over(lambda: survey_with(progress_due=True), opts_for(prs=[1]))
-check("a due progress report is not a substitute for the named PR", units, [])
+units, why = round_over(lambda: survey_with(bump_due=True), opts_for(prs=[1]))
+check("a due bump PR is not a substitute for the named PR", units, [])
 
 # --only still narrows a targeted round: #1 is actionable for review, but this round only fixes.
 units, why = round_over(lambda: survey_with(actionable={"review": [1]}), opts_for(prs=[1], only=["fix"]))

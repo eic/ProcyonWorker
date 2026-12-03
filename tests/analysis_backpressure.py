@@ -77,7 +77,9 @@ def main():
         3,
     )
     marker = '<!--procyon-target:v1 {"focus":"Topology","id":"target"}-->'
-    check("target marker covers asynchronous label lag", tc.analysis_open_count([pr(8, body=marker)], "Topology", []), 1)
+    check(
+        "target marker covers asynchronous label lag", tc.analysis_open_count([pr(8, body=marker)], "Topology", []), 1
+    )
     check("target marker remains scoped", tc.analysis_open_count([pr(8, body=marker)], "PDE", []), 0)
     any_marker = '<!--procyon-target:v1 {"focus":"any","id":"target"}-->'
     check(

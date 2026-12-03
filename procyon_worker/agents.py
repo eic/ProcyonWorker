@@ -29,12 +29,12 @@ from .constants import (
     CLAUDE_CMD,
     CODEX_AUTHORING_FALLBACK_MODEL,
     CODEX_MODEL_ACCESS_TTL,
-    PROCYON,
     OPENROUTER_MODELS,
     PI_RUN,
+    PLANS,
+    PROCYON,
     REVIEW,
     REVIEW_DAILY_CAP,
-    PLANS,
 )
 from .github import me
 from .paths import HERE
@@ -450,8 +450,7 @@ def fill_prompt(path: Path, **subs) -> str:
     text = path.read_text()
     # An unfilled placeholder ships literal `__BIN__/git-safe-push` to the agent, which is the
     # command-not-found failure wrapper_bin exists to end. Fail here instead, but only for the
-    # prompts we ship: the progress prompt is served by the pinned ProcyonProgress build (written
-    # to a scratch file), and its placeholder set is that repo's business, not ours.
+    # prompts we ship: a template read from anywhere else has a placeholder set that is not ours.
     if path.parent == HERE / "prompts":
         missing = sorted({m.group(0) for m in _PLACEHOLDER_RE.finditer(text)} - {f"__{k}__" for k in subs})
         if missing:
@@ -2020,9 +2019,7 @@ def review_in_bubble(w: Worker, pr: int, head: str, reviewers: str, opts: RoundO
         )
         inner = "sh -c " + shlex.quote(setup)
     # target is the PR so bubble checks it out; prompt unused by the engine.
-    return run_in_bubble(
-        w, f"{PROCYON}/pull/{pr}", "", opts, mounts=mounts, inner_cmd=inner, cred_model=reviewers
-    )
+    return run_in_bubble(w, f"{PROCYON}/pull/{pr}", "", opts, mounts=mounts, inner_cmd=inner, cred_model=reviewers)
 
 
 def _worker_iso_home(wid: str, _base: Path | None = None) -> Path:

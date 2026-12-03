@@ -5,11 +5,10 @@ Bare `procyon` opens a dashboard + launcher; `procyon work [--loop]` does the wo
 
 The worker acts on eic/Procyon as the authenticated `gh` account, and
 treats that account's own PRs as the ones it tends. Each round does exactly ONE unit
-of work, chosen in priority order: rebase → bump → lint-repair → progress → fix-ci → fix → review →
-analysis.
-The `bump` step adapts a red bump-mathlib PR (the review bot opens those; the worker
-never authors a bump). Merging, abandoning, and de-duplicating PRs is the repo's CI,
-not the worker.
+of work, chosen in priority order: rebase → bump → fix-ci → fix → review → analysis.
+The `bump` step keeps `plans.lock` current: it repairs our red bump-plans PR, or opens
+one when the pin is behind the plans repository's main. Merging, abandoning, and
+de-duplicating PRs is not the worker's job.
 
 (This module is the CLI entry point; `argparse` shows this docstring as `procyon --help`.)"""
 
@@ -37,9 +36,9 @@ from .agents import (
     bubble_supports_lake_cache_service,
     bubble_version_meets_minimum,
     ensure_fork_proxy_current,
-    procyon_cache_unreachable_reason,
     installed_bubble_version,
     isolate_home,
+    procyon_cache_unreachable_reason,
     resolve_authoring_profile,
     run_in_bubble,
     use_worker_claude_login,
@@ -49,10 +48,10 @@ from .config import (
     Die,
     NoProgress,
     acquire_slot,
+    analysis_only,
     auto_assign_wid,
     is_git_url,
     log,
-    analysis_only,
     sanitize_wid,
     set_log_file,
     warn_red,
@@ -61,10 +60,10 @@ from .constants import (
     AGENTS,
     ALLOWED_TASKS,
     CLAIMS,
-    PROCYON,
     EX_NOPROGRESS,
     OPENROUTER_MODELS,
     PR_TASKS,
+    PROCYON,
     WORK_TASKS,
 )
 from .github import GitHub, shared_claims_granted
@@ -96,31 +95,28 @@ from .worker_manager import WorkersError, add_workers_parser, cmd_managed_runner
 WORK_EPILOG = """\
 the cascade (priority order; a round does the first that applies):
   rebase    bring our open PRs up to date with their base branch
-  bump      adapt a red bump-mathlib PR (the worker never authors one)
-  lint-repair  fix what Procyon's daily full lint found on main, on its red lint-repair PR
-  progress  write a analysis's STATUS.md / PROGRESS.md report (globally paced at 8h)
-  fix-ci    fix red CI on one of our PRs
+  bump      move plans.lock forward: repair our red bump-plans PR, or open one
+            when the pin is behind main of the plans repository
+  fix-ci    fix a red build or reproduce check on one of our PRs
   fix       address review feedback on one of our PRs
   review    review an open PR (runs the procyon-review engine)
-  analysis   open a new PR for a analysis item
+  analysis  open a new PR implementing a target of an active plan
 
   With no --only a round walks the whole cascade; --only pins it to a subset,
   --skip drops a subset (and the two combine by subtraction). --pr narrows the
   same round to named pull requests: it filters what the round would already
-  have done, so progress and analysis (which name no existing PR) drop out.
+  have done, so opening a bump PR and analysis (which name no existing PR) drop out.
 
 examples:
   procyon work                          one round: auto agent, on the host
   procyon work --loop                   the driver: keep picking the best job
   procyon work --loop --only review     a focused reviewer
-  procyon work --loop --skip analysis    the whole cascade except authoring new PRs
+  procyon work --loop --skip analysis   the whole cascade except authoring new analysis PRs
   procyon work --pr 412                 whatever the cascade wants to do to PR #412
   procyon work --pr 412,415 --only review,fix   only those two PRs, only those two units
   procyon work --loop --pr 412 --until-done     keep tending PR #412 until it merges or closes
-  procyon work --only analysis --analysis-only ReductiveGroups
-  procyon work --loop --analysis-skip OneParameterSemigroups   leave that area to other workers
-  procyon work --only review --agent claude --bubble
-                                        review with Opus inside the Bubble sandbox
+  procyon work --only analysis --analysis-only Inclusive
+  procyon work --loop --analysis-skip SemiInclusive   leave that area to other workers
   procyon work --dry-run                show what it WOULD do; act on nothing
 
 multiple workers (share a host and coordinate through GitHub; a distinct id namespaces each):
@@ -131,8 +127,8 @@ multiple workers (share a host and coordinate through GitHub; a distinct id name
 environment (flags win; full reference linked below):
   PROCYON_AGENT          default for --agent
   PROCYON_WORKER_ID      pins the worker id (else `work` auto-assigns worker1, worker2, ...)
-  PROCYON_ANALYSIS_ONLY   single analysis area (unset = a fresh random area each round; "" = all areas)
-  PROCYON_ANALYSIS_SKIP   comma-separated analysis areas to exclude from selection
+  PROCYON_ANALYSIS_ONLY  single plan area (unset = a fresh random area each round; "" = all areas)
+  PROCYON_ANALYSIS_SKIP  comma-separated plan areas to exclude from selection
   PROCYON_PR             comma-separated PR numbers; default for --pr
   PROCYON_QUOTA_CMD      default for --quota-cmd
   PROCYON_PACE           pacing curve "t:b,..." (default = 60:40); see --pace
@@ -193,8 +189,8 @@ def add_work_flags(p: argparse.ArgumentParser) -> None:
         help="work only on these pull requests: a comma list (or repeated flag) of PR numbers. "
         "Filters what the round would already have done — it can never make a PR actionable that "
         "the survey passed over, and never bypasses claims, attempt budgets, or the review caps. "
-        "Combines with --only by intersection; drops the two work units that name no existing PR "
-        "(progress, analysis), so a targeted round never falls through to unrelated work — including "
+        "Combines with --only by intersection; drops the work that names no existing PR "
+        "(analysis, and opening a bump PR), so a targeted round never falls through to unrelated work — including "
         "the tracking issues it would otherwise file for unrelated stuck PRs. When none of the named "
         "PRs are actionable the round says why, per PR, and stops. An empty or unreadable value is "
         "an error, never 'no targeting' (or $PROCYON_PR)",
@@ -490,9 +486,9 @@ def resolve_pr_targets(values: list[str]) -> tuple[int, ...]:
 def raise_on_untargetable_tasks(prs: tuple[int, ...], only: list[str]) -> None:
     """Refuse `--pr` alongside a task selection that leaves no PR-bearing work unit enabled.
 
-    `--pr analysis` cannot be honoured in any reading: the analysis authors a PR that does not exist
-    yet, and a progress round writes a analysis's generated reports. Silently doing nothing would be
-    the round's answer, one no-progress back-off at a time; saying so at the CLI costs one command."""
+    `--pr` with `--only analysis` cannot be honoured in any reading: the analysis stage authors a PR
+    that does not exist yet. Silently doing nothing would be the round's answer, one no-progress
+    back-off at a time; saying so at the CLI costs one command."""
     if prs and only and not any(t in PR_TASKS for t in only):
         raise SystemExit(
             f"--pr targets pull requests, but --only/--skip leave only {', '.join(only)} enabled and "
@@ -637,11 +633,7 @@ def resolve_pace(cmd: str | None, args) -> None:
     Validation and installation live together, one step before dispatch, so no code can run against a
     curve that has been checked but not applied — or applied but not checked."""
     override = getattr(args, "pace", None) if cmd in ("work", "_round") else None
-    spec, source = (
-        (override, "--pace")
-        if override is not None
-        else (os.environ.get("PROCYON_PACE"), "$PROCYON_PACE")
-    )
+    spec, source = (override, "--pace") if override is not None else (os.environ.get("PROCYON_PACE"), "$PROCYON_PACE")
     if spec is not None:
         try:
             parse_pace_curve(spec)
@@ -820,7 +812,7 @@ def cmd_work(args, *, only: list[str], agent: str, one_round: bool, prs: tuple[i
         if not only or "review" in only:
             raise Die(
                 "--agent local authors only: pass --only with the stages it should run "
-                "(e.g. --only fix-ci,lint-repair or --only analysis), without review"
+                "(e.g. --only fix-ci,fix or --only analysis), without review"
             )
         if getattr(args, "bubble", False):
             raise Die("--agent local runs on the host only; it is not supported with --bubble")

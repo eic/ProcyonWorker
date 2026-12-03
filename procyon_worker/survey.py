@@ -7,36 +7,28 @@ import json
 import math
 import random
 import re
-import subprocess
 import time
 from dataclasses import dataclass, field
 from datetime import UTC
 from pathlib import Path
 
-from .config import Config, log, analysis_only, analysis_skip
+from .config import Config, analysis_only, analysis_skip, log
 from .constants import (
     AUTO_STAGES,
     BUMP_HEAD_PREFIX,
     CONTEST_CLAIM_TTL,
-    PROCYON,
-    PROCYON_OWNER,
-    EX_NOPROGRESS,
-    LINT_REPAIR_HEAD_PREFIX,
     MAX_BUMP_ATTEMPTS,
     MAX_BUMP_PR_ATTEMPTS,
     MAX_CI_ATTEMPTS,
     MAX_CI_PR_ATTEMPTS,
     MAX_FIX_ATTEMPTS,
-    MAX_LINT_REPAIR_ATTEMPTS,
-    MAX_LINT_REPAIR_PR_ATTEMPTS,
     MAX_OPEN_PRS,
-    MAX_PROGRESS_ERRORS,
     MAX_REBASE_ATTEMPTS,
     MAX_REVIEW_CONTESTS,
     MAX_REVIEW_CONTESTS_PER_RUBRIC,
     MAX_REVIEW_ERRORS,
-    PROGRESS_ATTEMPT_GAP,
-    PROGRESS_TTL,
+    PROCYON,
+    PROCYON_OWNER,
     REVIEW_AFFINITY_GRACE_S,
     REVIEW_AGE_CAP_S,
     REVIEW_AGE_SCALE_S,
@@ -203,8 +195,6 @@ class Survey:
     needs_fix: WorkKind = field(default_factory=lambda: WorkKind("fix"))
     red_ci: WorkKind = field(default_factory=lambda: WorkKind("fix-ci"))
     bump: WorkKind = field(default_factory=lambda: WorkKind("bump"))  # broken bump-mathlib PRs
-    lint_repair: WorkKind = field(default_factory=lambda: WorkKind("lint-repair"))  # full-lint repair PRs
-    progress: WorkKind = field(default_factory=lambda: WorkKind("progress"))  # a analysis report is due
     analysis_only: str = ""
     analysis_skip: list[str] = field(default_factory=list)
     # This is deliberately scoped by analysis_only/analysis_skip: authoring backpressure in a focused
@@ -253,8 +243,6 @@ class Survey:
             "fix": self.needs_fix,
             "fix-ci": self.red_ci,
             "bump": self.bump,
-            "lint-repair": self.lint_repair,
-            "progress": self.progress,
         }[name]
 
     def rescope_analysis(self) -> None:
@@ -489,83 +477,6 @@ def fix_disposition(
     return ("actionable", "")
 
 
-def progress_argv(state: Path, *args: str) -> list[str]:
-    """The procyon-progress CLI."""
-    return ["procyon-progress", *args]
-
-
-def progress_due(cfg: Config, counters: Counters) -> tuple[bool, str]:
-    """Is a analysis progress report due? `(due, reason)`.
-
-    Cost discipline matters here, because this runs on EVERY round and every ~90s behind the
-    dashboard, whereas a report is wanted about every eight hours. So this is the cheap half of the
-    decision: one `gh api` call for the analysis repo's recent commit subjects, no clone, no PR query
-    — and the VERDICT is cached (not the raw response), so it is not re-derived while a round is in
-    flight. The expensive half (the analysis checkout, the per-area label queries, the model) happens
-    in the round.
-
-    Never raises. The cascade is first-actionable-wins and a stage that raises aborts the whole round,
-    so a broken `uvx`, a GitHub hiccup or a bad exit here must read as "not due" and let the round fall
-    through to review and fix work. A stage that can throw is a stage that can wedge the worker.
-    """
-    cache = cfg.state / "cache" / "progress-due.json"
-    try:
-        if cache.exists() and (time.time() - cache.stat().st_mtime) < PROGRESS_TTL:
-            d = json.loads(cache.read_text())
-            return bool(d.get("due")), str(d.get("reason") or "")
-    except (OSError, ValueError):
-        pass
-
-    # A durable attempt breaker, independent of whether a report ever LANDS. The cadence check keys on
-    # the last merged report, so a stuck or rejected PR would otherwise leave it true for ever and
-    # every round would burn on it.
-    last_attempt = counters.read("progress-attempt-ts")
-    if last_attempt and (time.time() - last_attempt) < PROGRESS_ATTEMPT_GAP:
-        gap_h = (time.time() - last_attempt) / 3600.0
-        return False, f"a progress round was attempted {gap_h:.1f}h ago; waiting out the attempt gap"
-    if counters.read("progress-err") >= MAX_PROGRESS_ERRORS:
-        return False, (
-            f"progress rounds have failed {counters.read('progress-err')}x; "
-            f"backing off (clear state/progress-err to retry)"
-        )
-
-    try:
-        proc = subprocess.run(progress_argv(cfg.state, "due"), capture_output=True, text=True, timeout=300)
-        # The verdict is on stdout. stderr carries uvx's build chatter ("Updating ...", "Building
-        # ..."), which is not part of the reason and would otherwise fill the dashboard cell.
-        out = (proc.stdout or "").strip().splitlines()
-        verdict = out[-1].strip() if out else ""
-        if proc.returncode == 0:
-            due, reason = True, verdict or "due"
-        elif proc.returncode == EX_NOPROGRESS:
-            due, reason = False, verdict or "not due"
-        else:
-            err = (proc.stderr or "").strip().splitlines()
-            detail = verdict or (err[-1].strip() if err else "")
-            due, reason = False, f"progress due-check failed (rc={proc.returncode}): {detail[:200]}"
-    except (OSError, subprocess.SubprocessError) as exc:
-        due, reason = False, f"progress due-check could not run: {exc}"
-
-    try:
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        cache.write_text(json.dumps({"due": due, "reason": reason}))
-    except OSError:
-        pass
-    return due, reason
-
-
-def bust_progress_cache(cfg: Config) -> None:
-    """Drop the cached `due` verdict so the next survey re-derives it.
-
-    Called the moment a report is opened: without it this same worker would still read `due` from
-    cache on its next round, minutes later, and open a second report before the first one merged.
-    """
-    try:
-        (cfg.state / "cache" / "progress-due.json").unlink(missing_ok=True)
-    except OSError:
-        pass
-
-
 def survey(cfg: Config, gh: GitHub, rs: ReviewState, counters: Counters, *, deep: bool = True) -> Survey:
     """Classify every open PR per work-kind. Read-only — performs no actions.
 
@@ -603,9 +514,7 @@ def survey(cfg: Config, gh: GitHub, rs: ReviewState, counters: Counters, *, deep
     bot_on_canonical = any(p.author_is_bot and p.head_owner == PROCYON_OWNER for p in nondraft)
     tend_bot = bot_on_canonical and can_push(PROCYON) is True
     tended = [
-        p
-        for p in nondraft
-        if p.author == me_login or (tend_bot and p.author_is_bot and p.head_owner == PROCYON_OWNER)
+        p for p in nondraft if p.author == me_login or (tend_bot and p.author_is_bot and p.head_owner == PROCYON_OWNER)
     ]
     sv.n_open_nondraft = len(nondraft)
     sv.n_reviewable = sum(1 for p in nondraft if p.build_success)
@@ -765,11 +674,10 @@ def survey(cfg: Config, gh: GitHub, rs: ReviewState, counters: Counters, *, deep
                 sv.needs_fix.suppressed.append(c)
 
     # 4) fix-ci: tended (ours or bot-authored), build FAILED at head, under budgets. A red bump PR is
-    #    the bump stage's job (its adaptation prompt knows mathlib moved), and a red lint-repair PR is
-    #    the lint-repair stage's, so fix-ci defers those; it picks up only other red PRs (ours, or
-    #    any other bot-authored one).
+    #    the bump stage's job (its prompt knows the plans pin moved), so fix-ci defers those; it picks
+    #    up only other red PRs (ours, or any other bot-authored one).
     for p in tended:
-        if not p.build_failed or p.head_ref.startswith((BUMP_HEAD_PREFIX, LINT_REPAIR_HEAD_PREFIX)):
+        if not p.build_failed or p.head_ref.startswith(BUMP_HEAD_PREFIX):
             continue
         c = Candidate(p.number, p.head_oid, "build failed at head")
         per_head = counters.read(f"ci-{p.number}-{p.head_oid[:12]}")
@@ -796,35 +704,6 @@ def survey(cfg: Config, gh: GitHub, rs: ReviewState, counters: Counters, *, deep
             sv.bump.suppressed.append(c)
         else:
             sv.bump.actionable.append(c)
-
-    # 5b) lint-repair: the repair PR Procyon's daily full lint opens (branch lint-repair/..., authored
-    #    by the review bot) whose build is RED — main carries environment-lint violations that PR
-    #    builds, which lint only changed modules, could not see, and Procyon/ needs fixing. Like bump:
-    #    we repair it and never author one (the daily lint owns opening them, CI owns merging).
-    for p in tended:
-        if not (p.head_ref.startswith(LINT_REPAIR_HEAD_PREFIX) and p.build_failed):
-            continue
-        c = Candidate(p.number, p.head_oid, "lint-repair, build red")
-        per_head = counters.read(f"lint-repair-{p.number}-{p.head_oid[:12]}")
-        per_pr = counters.read(f"lint-repair-pr-{p.number}")
-        # Report whichever budget is the binding one, so a lifetime-capped PR does not read as 0/3.
-        if per_pr >= MAX_LINT_REPAIR_PR_ATTEMPTS:
-            c.attempts, c.budget = per_pr, MAX_LINT_REPAIR_PR_ATTEMPTS
-        else:
-            c.attempts, c.budget = per_head, MAX_LINT_REPAIR_ATTEMPTS
-        if per_head >= MAX_LINT_REPAIR_ATTEMPTS or per_pr >= MAX_LINT_REPAIR_PR_ATTEMPTS:
-            sv.lint_repair.suppressed.append(c)
-        else:
-            sv.lint_repair.actionable.append(c)
-
-    # 6) progress: a per-analysis STATUS.md / PROGRESS.md report is due in ProcyonAnalyses. Unlike every
-    #    other kind this is not about a PR of ours, so it carries a single pr=0 candidate whose reason
-    #    is the cadence verdict. Deep only: the check costs an API call, and the shallow survey exists
-    #    to be cheap. progress_due never raises.
-    if deep:
-        due, reason = progress_due(cfg, counters)
-        c = Candidate(0, "", reason or "progress report")
-        (sv.progress.actionable if due else sv.progress.suppressed).append(c)
 
     sv.next_auto_stage = _next_auto_stage(sv)
     return sv
