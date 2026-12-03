@@ -18,6 +18,7 @@ from .constants import (
     BUMP_HEAD_PREFIX,
     CONTEST_CLAIM_TTL,
     MAX_BUMP_ATTEMPTS,
+    MAX_BUMP_AUTHOR_ERRORS,
     MAX_BUMP_PR_ATTEMPTS,
     MAX_CI_ATTEMPTS,
     MAX_CI_PR_ATTEMPTS,
@@ -36,6 +37,7 @@ from .constants import (
     STATUS_LABELS,
 )
 from .github import GitHub, GitHubError, _parse_iso8601, can_push, me
+from .plans_pin import bump_decision
 from .review_state import Meta, ReviewState
 
 # ============================================================================
@@ -194,7 +196,10 @@ class Survey:
     reviewable: WorkKind = field(default_factory=lambda: WorkKind("review"))
     needs_fix: WorkKind = field(default_factory=lambda: WorkKind("fix"))
     red_ci: WorkKind = field(default_factory=lambda: WorkKind("fix-ci"))
-    bump: WorkKind = field(default_factory=lambda: WorkKind("bump"))  # broken bump-mathlib PRs
+    # Our red bump-plans PRs to repair, or one pr=0 candidate (head = the commit to pin) when the bump
+    # PR is still to be opened. bump_note says where the pin stands when there is neither.
+    bump: WorkKind = field(default_factory=lambda: WorkKind("bump"))
+    bump_note: str = ""
     analysis_only: str = ""
     analysis_skip: list[str] = field(default_factory=list)
     # This is deliberately scoped by analysis_only/analysis_skip: authoring backpressure in a focused
@@ -688,19 +693,33 @@ def survey(cfg: Config, gh: GitHub, rs: ReviewState, counters: Counters, *, deep
         else:
             sv.red_ci.actionable.append(c)
 
-    # 5) bump: a bump-mathlib PR (opened by the review bot) whose build is RED — mathlib moved
-    #    out from under the last-known-good bump and Procyon/ needs adapting. We adapt it; we never
-    #    author a bump (the bot owns opening them, CI owns merging the green ones). This is the
+    # 5) bump: keep `plans.lock` current. First the repair: a tended bump-plans PR whose build is RED
+    #    (the pin moved and an analysis whose plan changed has not been brought into line). This is the
     #    bump-specific CI-fixer: fix-ci defers a red bump PR here (rebase still owns its conflicts and
     #    fix still owns its review findings).
     for p in tended:
         if not (p.head_ref.startswith(BUMP_HEAD_PREFIX) and p.build_failed):
             continue
-        c = Candidate(p.number, p.head_oid, "bump-mathlib, build red")
+        c = Candidate(p.number, p.head_oid, "bump-plans, build red")
         per_head = counters.read(f"bump-{p.number}-{p.head_oid[:12]}")
         per_pr = counters.read(f"bump-pr-{p.number}")
         c.attempts, c.budget = per_head, MAX_BUMP_ATTEMPTS
         if per_head >= MAX_BUMP_ATTEMPTS or per_pr >= MAX_BUMP_PR_ATTEMPTS:
+            sv.bump.suppressed.append(c)
+        else:
+            sv.bump.actionable.append(c)
+    #    Then the opening: when no open PR of anyone's (drafts included) is on a bump-plans branch and
+    #    the pin is behind main of the plans repository, a pr=0 candidate whose head is the commit to
+    #    pin. A read that fails is a reason not to author, never a "behind"; do_bump re-reads both
+    #    live before it spends a round (plans_pin).
+    decision = bump_decision(gh, [(p.number, p.head_ref) for p in prs], getattr(cfg, "quota_cache", None))
+    sv.bump_note = decision.reason
+    if decision.author:
+        c = Candidate(0, decision.target, decision.reason)
+        c.attempts, c.budget = counters.read(f"bump-open-{decision.target[:12]}"), MAX_BUMP_AUTHOR_ERRORS
+        if c.attempts >= c.budget:
+            c.reason += f" — {c.attempts} rounds have failed to open the bump PR; needs a human"
+            sv.bump_note = c.reason
             sv.bump.suppressed.append(c)
         else:
             sv.bump.actionable.append(c)

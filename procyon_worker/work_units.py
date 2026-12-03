@@ -50,6 +50,9 @@ from .config import (
 from .constants import (
     AGENT_NAMES,
     AUTO_STAGES,
+    BUBBLE_REFUSAL,
+    BUMP_CLAIM_KEY,
+    BUMP_HEAD_PREFIX,
     CONTEST_CLAIM_TTL,
     MAX_INFRA_REFUNDS,
     MAX_OPEN_PRS,
@@ -67,6 +70,7 @@ from .fix_context import fix_round_subs
 from .github import GitHub, GitHubError, ensure_fork, gh_run, me
 from .intentions import administrative_hold_avoid_list, claimed_avoid_list
 from .paths import HERE
+from .plans_pin import bump_branch, bump_decision
 from .quota import CLAUDE_SPEND_JOURNAL_ENV, Quota, _unavail_reason, claude_spend_journal, mirror_creds
 from .review_diagnostics import (
     clear_review_failure,
@@ -555,7 +559,7 @@ def _progress_snapshot(w: Worker, c: Candidate) -> dict | None:
         if st is None:
             return None
         return {"head": st["head"] or c.head, "ncomments": st["ncomments"]}
-    nums = _open_pr_numbers(w)  # analysis / bump: a new marker-bearing PR = progress
+    nums = _open_pr_numbers(w)  # analysis, or opening the bump PR: a new PR of the round's kind = progress
     return {"prs": nums} if nums is not None else None
 
 
@@ -575,14 +579,15 @@ def _progressed(w: Worker, c: Candidate, pre: dict | None) -> bool:
     new = now - pre["prs"]
     if not new:
         return False
-    # A new PR appeared — but only one carrying a procyon-target marker is THIS round's authoring work.
-    # An unrelated/human PR (or, under multi-worker, another worker's concurrent PR) that shows up
-    # mid-round must not mask this round's no-op. Conservative: if we can't read a body, assume ours.
+    # A new PR appeared — but only one carrying a procyon-target marker (an analysis PR) or sitting on
+    # a bump-plans branch (the bump PR) is THIS kind of authoring work. An unrelated/human PR (or, under
+    # multi-worker, another worker's concurrent PR) that shows up mid-round must not mask this round's
+    # no-op. Conservative: if we can't read a PR, assume ours.
     for num in new:
-        v = w.gh.pr_view(num, ["body"])
+        v = w.gh.pr_view(num, ["body", "headRefName"])
         if v is None:
             return True
-        if TARGET_MARKER_RE.search(v.get("body") or ""):
+        if TARGET_MARKER_RE.search(v.get("body") or "") or (v.get("headRefName") or "").startswith(BUMP_HEAD_PREFIX):
             return True
     return False
 
@@ -1113,10 +1118,11 @@ def _refund_infra_failure(w, c, label: str, charged: tuple[str, ...]) -> None:
     reason = take_last_agent_infra_failure()
     if not reason:
         return
+    what = f"{label} #{c.pr}" if c.pr else f"{label} (new PR)"
     refunds = w.counters.incr(f"infra-{label}-{c.pr}")
     if refunds > MAX_INFRA_REFUNDS:
         warn_red(
-            f"  {label} #{c.pr}: {reason}, but this head has already been refunded "
+            f"  {what}: {reason}, but this head has already been refunded "
             f"{MAX_INFRA_REFUNDS} times — charging the attempt. If the provider really is down this "
             f"will resolve on its own; if not, the failure is being misread as transient."
         )
@@ -1124,10 +1130,10 @@ def _refund_infra_failure(w, c, label: str, charged: tuple[str, ...]) -> None:
     for key in charged:
         w.counters.write(key, max(0, w.counters.read(key) - 1))
     log(
-        f"  {label} #{c.pr}: {reason} — the agent never ran, so this attempt is not charged "
+        f"  {what}: {reason} — the agent never ran, so this attempt is not charged "
         f"(refund {refunds}/{MAX_INFRA_REFUNDS}); backing off and retrying later"
     )
-    raise NoProgress(f"{label} #{c.pr}: {reason} — not charged to the PR, will retry after back-off")
+    raise NoProgress(f"{what}: {reason} — not charged to the PR, will retry after back-off")
 
 
 def _do_fixlike(
@@ -1228,13 +1234,70 @@ def do_rebase(w, sv, c, opts, bubble) -> int | None:
 
 
 def do_bump(w, sv, c, opts, bubble) -> int | None:
-    """Repair our red bump-plans PR. Same shape as a fix: claim the branch, check the PR out, drive
-    the agent on prompts/bump.md to green it."""
+    """Keep `plans.lock` current. A candidate that names a PR is our red bump-plans PR to repair: same
+    shape as a fix (claim the branch, check the PR out, drive the agent on prompts/bump.md to green
+    it). A pr=0 candidate is the bump PR still to be opened (do_bump_open)."""
+    if not c.pr:
+        return do_bump_open(w, sv, c, opts, bubble)
     pr, head = c.pr, c.head
     keys = (f"bump-{pr}-{head[:12]}", f"bump-pr-{pr}")  # count up front so an un-checkout-able PR can't loop
     for key in keys:
         w.counters.incr(key)
     return _do_fixlike(w, sv, c, opts, bubble, prompt_file="bump.md", label="bump", charged=keys)
+
+
+def do_bump_open(w, sv, c, opts, bubble) -> int | None:
+    """Open the PR that moves `plans.lock` to the head of the plans repository's main branch.
+
+    The survey offered this from a read that may be minutes old, so everything is read again here,
+    live, before anything is spent: the open pull requests (a bump PR opened since then, by anyone,
+    settles it), the pin, and the plans head. Any read that fails declines the candidate; a round
+    never authors a bump on a guess. One worker at a time holds BUMP_CLAIM_KEY while it works, and the
+    branch is pushed create-only to the operator's fork through git-safe-push, as analysis PRs are."""
+    if bubble:
+        raise Die(BUBBLE_REFUSAL)
+    try:
+        heads = [(p["number"], p.get("headRefName") or "") for p in w.gh.pr_list(["number", "headRefName"])]
+    except GitHubError as e:
+        log(f"  bump: could not list open PRs before opening a bump PR ({one_line(str(e), 160)}) — not authoring")
+        return None
+    decision = bump_decision(w.gh, heads, w.cfg.quota_cache, fresh=True)
+    if not decision.author:
+        log(f"  bump: {decision.reason} — not opening a bump PR")
+        return None
+    pinned, target = decision.pinned, decision.target
+    if not w.claims.begin_keyed_work(BUMP_CLAIM_KEY, "opening the bump PR"):
+        return None
+    key = f"bump-open-{target[:12]}"
+    w.counters.incr(key)  # count up front, so a commit whose bump can never be opened stops being offered
+    branch = bump_branch(target, w.cfg.wid)
+    refs = w.cfg.state / "refs"
+    if not fetch_ref(REVIEW, refs / "review"):
+        raise Die(f"fetch {REVIEW} failed")
+    bundle = stage_rubrics(refs / "review", refs / "rubrics")
+    fork = ensure_fork()
+    os.environ["PROCYON_PUSH_REMOTE"] = f"https://github.com/{fork}"
+    os.environ["PROCYON_PUSH_REF"] = branch
+    os.environ.pop("PROCYON_PUSH_EXPECT", None)  # a fresh branch ⇒ create-only CAS on the fork
+    # A bump PR implements no target, so it carries no target marker (its body says `Analysis: none`).
+    os.environ.pop("PROCYON_REQUIRE_TARGET_MARKER", None)
+    os.environ.pop("PROCYON_TARGET_MARKER", None)
+    if not prepare_checkout(w.cfg):
+        raise Die("checkout failed")
+    prompt = fill_prompt(
+        HERE / "prompts" / "bump-open.md",
+        AGENT=opts.agent_name,
+        BIN=wrapper_bin(),
+        FORK=fork.split("/", 1)[0],
+        BRANCH=branch,
+        PINNED=pinned,
+        TARGET=target,
+        RUBRICS=(str(bundle) if bundle is not None else f"{refs / 'review' / 'rubrics'} (read every .md file in it)"),
+    )
+    rc = run_agent_host(w.cfg.checkout, prompt, _effective_authoring_profile(opts), w.cfg.logdir)
+    if rc != 0:
+        _refund_infra_failure(w, c, "bump", (key,))  # raises NoProgress when the provider was at fault
+    return rc
 
 
 # The rubric text an author is judged against, concatenated into one file. Eleven separate reads is a

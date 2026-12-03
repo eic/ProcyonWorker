@@ -16,7 +16,7 @@ This harness pins the four properties that keep that true:
   2. Every prompt that invokes a wrapper invokes it through `__BIN__`, never bare.
   3. Every bundled prompt renders with no placeholder left, using exactly the keys its call site
      passes — a leaked `__BIN__/git-safe-push` is the very failure being fixed.
-  4. The bump and CI-repair prompts run the expired-shim gate and tell the worker how to migrate.
+  4. The two bump prompts keep the pin and verify with the code repository's own commands.
   5. `fill_prompt` raises on an unfilled placeholder in a bundled prompt, and stays quiet for a
      prompt served from elsewhere (only the bundled prompts' placeholder sets are ours to check).
 
@@ -39,12 +39,21 @@ PROMPTS = tc.paths.HERE / "prompts"
 WRAPPERS = ("git-safe-push", "gh-safe-pr-create", "claim.sh")
 
 # The keys each call site passes, so a prompt that grows a placeholder without a substitution fails
-# here rather than reaching an agent. Mirrors work_units._do_fixlike / do_analysis.
+# here rather than reaching an agent. Mirrors work_units._do_fixlike / do_bump_open / do_analysis.
 CALL_SITES = {
     "fix.md": dict(PR=123, AGENT="Claude Code", BIN="/bin", REVIEW_DIGEST="", LOCAL_REVIEW=""),
     "fix-ci.md": dict(PR=123, AGENT="Claude Code", BIN="/bin"),
     "rebase.md": dict(PR=123, AGENT="Claude Code", BIN="/bin"),
     "bump.md": dict(PR=123, AGENT="Claude Code", BIN="/bin"),
+    "bump-open.md": dict(
+        AGENT="Claude Code",
+        BIN="/bin",
+        FORK="alice",
+        BRANCH="bump-plans/0123456789ab-worker5",
+        PINNED="a" * 40,
+        TARGET="0123456789ab" + "c" * 28,
+        RUBRICS="/opt/rubrics/rubrics.md",
+    ),
     "analysis.md": dict(
         ONLY="CFSGStatement",
         SKIP="none",
@@ -106,31 +115,33 @@ def main():
         )
     check("every bundled prompt has a call site", {p.name for p in PROMPTS.glob("*.md")} == set(CALL_SITES))
 
-    # 4) Shim expiry is an autonomous repair input, not a notification-only dead end. Both workers
-    # reproduce and verify the gate, and both know the registry is part of the source-only fix.
-    shim_command = "python3 scripts/check-expired-upstream-shims.py"
-    for name in ("bump.md", "fix-ci.md"):
+    # 4) The bump prompts keep the pin and verify with the code repository's own commands. Both the
+    # repair of a red bump PR and the opening of a new one run the layout check (which is what
+    # refuses a pin moved backward or off plans `main`) and the analysis in its container, and both
+    # forbid making a table agree by hand.
+    for name in ("bump.md", "bump-open.md"):
         prompt = (PROMPTS / name).read_text()
-        check(f"{name}: reproduces and verifies shim expiry", prompt.count(shim_command) == 2)
-        check(f"{name}: uses strict shim expiry mode", prompt.count("--fail-on-available") == 2)
-        check(f"{name}: validates the base registry ratchet", prompt.count("--base-manifest") == 2)
-        check(f"{name}: refreshes the base ref", prompt.count("git fetch -q origin main") == 2)
-        check(f"{name}: migrates the AI-owned registry", "Procyon/upstream-shims.json" in prompt)
-        check(f"{name}: forbids weakening exact targets", "never make the check green" in prompt)
+        for command in (
+            "python3 scripts/fetch_plans.py",
+            "ruff check .",
+            "python3 -m pytest -q",
+            "python3 scripts/check_layout.py --plans plans --base origin/main",
+            "python3 scripts/run_analysis.py <Area>/<AnalysisName> --sample ci",
+        ):
+            check(f"{name}: verifies with `{command}`", command in prompt.split("## Verify before pushing")[1])
+        check(f"{name}: the pin moves forward only", "moves forward only" in prompt)
+        check(f"{name}: never edits a table by hand", "never edit a table by hand" in prompt)
+        check(f"{name}: never writes reference/full/", "Never write under `reference/full/`" in prompt)
+        check(f"{name}: never writes to the plans repository", "issue in eic/ProcyonAnalyses" in prompt)
+        check(f"{name}: no Lean build command", not re.search(r"\blake\b|\bLean\b|Mathlib", prompt))
+    opening = fill_prompt(PROMPTS / "bump-open.md", **CALL_SITES["bump-open.md"])
+    subs = CALL_SITES["bump-open.md"]
     check(
-        "fix-ci.md: source PRs probe only changed obligations",
-        (PROMPTS / "fix-ci.md").read_text().count("--only-new") == 2,
+        "bump-open.md: pushes exactly the branch the worker named", f'"/bin/git-safe-push" {subs["BRANCH"]}' in opening
     )
-    for name in ("bump.md", "fix-ci.md"):
-        prompt = (PROMPTS / name).read_text()
-        check(
-            f"{name}: shim baseline is the PR merge base",
-            prompt.count('git show "$base_ref":Procyon/upstream-shims.json') == 2,
-        )
-        check(
-            f"{name}: shim ratchet reads merge-base sources",
-            prompt.count('--base-root "$base_root"') == 2,
-        )
+    check("bump-open.md: opens the PR from the fork", f"--head alice:{subs['BRANCH']}" in opening)
+    check("bump-open.md: PR body says `Analysis: none`", "`Analysis: none`" in opening)
+    check("bump-open.md: names the commit to pin", f'commit = "{subs["TARGET"]}"' in opening)
 
     # 5) Substituted VALUES are not templates and are not validated. `__CLAIMED__` carries text
     # copied from other contributors' intention issues, which is untrusted and documented as

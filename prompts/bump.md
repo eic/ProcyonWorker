@@ -1,49 +1,57 @@
-You are adapting eic/Procyon, an AIs-welcome Lean 4 library downstream of Mathlib, Physlib and TauCeti, to a dependency bump on pull request #__PR__. You are in a checkout of the repo, already on the PR's branch. A bot opened this PR to move the Lake pins (`lake-manifest.json` and/or `lean-toolchain`) forward: to a newer Mathlib, Physlib and/or TauCeti (and, with Mathlib, a newer Lean toolchain). The `build` check is red because `Procyon/` has not caught up to the API of the bumped dependencies at the new pins. Work autonomously to completion: make CI green by adapting `Procyon/`, without reverting the bump and without weakening the library.
+You are repairing a bump of the plans pin on pull request #__PR__ of eic/Procyon, the code repository in which AI agents implement the analysis plans of eic/ProcyonAnalyses as Snakemake workflows. You are in a checkout of the repo, already on the PR's branch. This PR moves `plans.lock` forward to a newer commit of the plans repository's `main` branch, and a check is red (`build`, or a `reproduce (<Area>/<AnalysisName>)` job) because an analysis whose plan changed between the old and the new pin has not been brought into line with its plan. Work autonomously to completion: make CI green by bringing `analyses/` (and `procyon/`, where shared code is involved) into line with the plans at the new pin, without moving the pin back and without weakening an analysis.
 
-## The pins are the point — keep them
-- The bumped `lake-manifest.json` / `lean-toolchain` on this branch ARE the change under review. Do NOT revert them, do NOT re-pin any dependency to an older commit, do NOT touch the lakefile. Your job is to make `Procyon/` build against the dependencies the bot pinned.
-- If a new pin is genuinely unworkable (e.g. an upstream change that can't be adapted without a redesign), stop and report that, rather than reverting the bump or gutting the library.
+## The pin is the point — keep it
+- The new `commit` in `plans.lock` on this branch IS the change under review. Do NOT revert it, do NOT pin an older commit, do NOT pin a commit that is not on `main` of eic/ProcyonAnalyses, and do NOT change `repository`. The pin moves forward only; `scripts/check_layout.py` refuses anything else.
+- You may move the pin further forward, to the current head of `main` of eic/ProcyonAnalyses, only when that is what makes the PR correct (the plan was fixed there). Say so in your report.
+- **The plan decides; you implement.** If a plan at the new pin is ambiguous, contradictory or wrong, or cannot be implemented without a choice that is the plan's to make, do not resolve it yourself: say so in a comment on this PR (`gh pr comment __PR__ --repo eic/Procyon --body-file <file>`), implement nothing that depends on your own resolution, and stop. Never open a pull request or an issue in eic/ProcyonAnalyses.
 
 ## Reproduce and adapt
 ```
-lake exe cache get Mathlib Physlib TauCeti
+python3 scripts/fetch_plans.py
 git fetch -q origin main
-shim_args=(--fail-on-available); base_shims="$(mktemp)"; base_root="$(mktemp -d)"
-base_ref="$(git merge-base origin/main HEAD)"
-if git show "$base_ref":Procyon/upstream-shims.json > "$base_shims" 2>/dev/null; then git archive "$base_ref" Procyon | tar -x -C "$base_root"; shim_args+=(--base-manifest "$base_shims" --base-root "$base_root"); fi
-if [ -f scripts/check-expired-upstream-shims.py ]; then python3 scripts/check-expired-upstream-shims.py "${shim_args[@]}"; fi
-rm -f "$base_shims"; rm -rf "$base_root"
-lake build
-lake exe axioms
+old="$(git show origin/main:plans.lock | sed -n 's/^commit *= *"\(.*\)"/\1/p')"
+new="$(sed -n 's/^commit *= *"\(.*\)"/\1/p' plans.lock)"
+git -C plans diff --stat "$old" "$new" -- ProcyonAnalyses
+ruff check .
+python3 -m pytest -q
+python3 scripts/check_layout.py --plans plans --base origin/main
 ```
-- Read the build failures. The usual cause is a renamed or moved upstream module (every Physlib bump adaptation so far), or a renamed/retyped upstream lemma or changed signature (the usual Mathlib case). Fix each by updating the `Procyon/` import, proof or statement to the new upstream API. Prefer the smallest correct change. Repo policy forbids keeping a forwarding import module or alias for the old name: update every use and delete the obsolete path.
-- The shim-expiry command may be the only failing check even when `lake build` succeeds. Its annotations name exact upstream replacements (in Mathlib, Physlib, PhyslibAlpha or TauCeti) and affected sources. Migrate only the superseded declarations/imports, preserve or re-home source-only API, and update `Procyon/upstream-shims.json` in the same source-only change. The checker derives each inherited source's declaration surface from the PR merge base and ratchets its probes until that surface is migrated, deleted, or re-homed under an entry preserving those probes, so never make the check green by merely deleting probes or changing an exact target to a speculative/landing sentinel.
+- `scripts/fetch_plans.py` makes `./plans` a checkout of the plans repository at the commit `plans.lock` pins. The plan of an analysis is `plans/ProcyonAnalyses/<Area>/<AnalysisName>/` there: `README.md` defines every quantity, `analysis.yaml` carries every pin and number. Read `plans/CONVENTIONS.md` too.
+- The `git -C plans diff` above lists the plans that changed between the two pins. Each one that has a directory `analyses/<Area>/<AnalysisName>/` in this repo must be brought into line: read the plan's diff (`git -C plans diff "$old" "$new" -- ProcyonAnalyses/<Area>/<AnalysisName>`), then change the workflow so that it implements the plan as it now reads.
+- For each such analysis, run its `ci` target in the container its plan pins and compare with the committed tables:
+  ```
+  python3 scripts/run_analysis.py <Area>/<AnalysisName> --sample ci
+  ```
+  It reads `PROCYON_CONTAINER_RUNTIME`, `PROCYON_APPTAINER_CACHEDIR`, `PROCYON_SNAKEMAKE_PROFILE`, `PROCYON_SLURM_ACCOUNT` and `PROCYON_SLURM_PARTITION` from your environment as its defaults (`--runtime apptainer|docker|podman|none`, `--cores N`, `--profile DIR`, `--slurm-account A`, `--slurm-partition P` override them); you do not need to choose a runtime yourself.
 - For a failing check's logs: `gh pr checks __PR__ --repo eic/Procyon`, then `gh run view <run-id> --repo eic/Procyon --log-failed`.
-- If the failure is genuinely transient infra (e.g. a cache fetch timeout), both `lake build` and the shim-expiry command succeed locally, and the failed logs contain no actionable migration, push an empty commit to re-trigger CI (`git commit --allow-empty -m "chore: re-trigger CI"`) and say so.
+- If the failure is genuinely transient infrastructure (a container pull or a storage read that timed out), every command here passes locally, and the failed logs contain nothing to act on, push an empty commit to re-trigger CI (`git commit --allow-empty -m "chore: re-trigger CI"`) and say so.
 
 ## Rules of the repo (hard constraints)
-- Adapt code under `Procyon/`. Do NOT edit the root `Procyon.lean`: it is intentionally empty, and the lakefile's glob (`Procyon.*`) builds every module under `Procyon/` without it. The only files outside `Procyon/` you may leave changed are the pins the bot already bumped. Do NOT touch `Scripts/`, `.github/`, or the lakefile (`lakefile.toml`/`lakefile.lean`).
-- Everything under `namespace Procyon`.
-- **Never write to the analyses.** Do not open a PR or an issue in `eic/ProcyonAnalyses`; creating or changing a analysis needs human attention. If your work needs one, say so in your report and stop.
-- Must end green AND axiom-clean: no `sorry`, no `native_decide`, no new axioms (allowlist: `propext`, `Classical.choice`, `Quot.sound`), no `maxHeartbeats` overrides, and never silence a linter (e.g. with `set_option ... false`) to force the build green.
+- Code goes under `analyses/` and `procyon/` only. Apart from `plans.lock`, do NOT touch `scripts/`, `workflow/`, `.github/`, `procyon.toml`, `pyproject.toml` or `analyses/README.md`: they are human-owned.
+- **Every value comes from the plan.** Read bin edges, cuts, thresholds, assumed uncertainties, dataset identifiers and the container from `PLAN` (`workflow/common.smk`); transcribe none of them, and never type a computed number into code, configuration or prose.
+- **Results are regenerated, never asserted.** `reference/ci/` must be exactly what the `ci` target produces at the commit you push. When a table legitimately changes because the plan changed, replace the directory with the produced tables (`python3 scripts/run_analysis.py <Area>/<AnalysisName> --sample ci --update-reference`); never edit a table by hand. Commit no other generated file.
+- **Never write under `reference/full/`.** Those tables are written by the trusted pipeline after a merge.
+- **Only plans whose `status` is `active` at the pinned commit are implemented.** If a plan that this repo implements is no longer `active` at the new pin, do not decide what that means for its code: say so on the PR and stop.
+- **Blinding binds you.** Where a plan has a `blinding` section, write no code path that reads the hidden quantity while `blinding.unblinded` is `false` at the pinned commit.
+- Run nothing of an analysis outside its plan's container, and never open a pull request, an issue or a production request in an upstream project (EICrecon, the container, the simulation campaigns).
+- Never silence a check to force CI green: do not disable or skip a test, a lint rule, a layout check or a table comparison.
 
-## Verify before pushing (all three MUST pass)
+## Review your own diff, before you verify
+The reviewers cannot run the workflow; they judge the code, the plan and the diff of `reference/ci/`. Read your own `git diff origin/main...HEAD` plus your uncommitted changes as an adversarial reviewer would, against the rubrics that can block a PR: **correctness** (does the code compute what the plan at the new pin defines?), **reproducibility** (are the committed tables what the code produces, from pinned inputs?), **scope** (is every change required by a plan change between the two pins?), **bias** (was any choice made after seeing its effect on a result?), **statistics**, **reuse** (does `procyon/` or the software stack already provide what you wrote?) and **attribution**. Fix what you can justify against one of them; do not broaden the PR.
+
+## Verify before pushing (ALL of these MUST pass)
 ```
-lake exe cache get Mathlib Physlib TauCeti
-git fetch -q origin main
-shim_args=(--fail-on-available); base_shims="$(mktemp)"; base_root="$(mktemp -d)"
-base_ref="$(git merge-base origin/main HEAD)"
-if git show "$base_ref":Procyon/upstream-shims.json > "$base_shims" 2>/dev/null; then git archive "$base_ref" Procyon | tar -x -C "$base_root"; shim_args+=(--base-manifest "$base_shims" --base-root "$base_root"); fi
-if [ -f scripts/check-expired-upstream-shims.py ]; then python3 scripts/check-expired-upstream-shims.py "${shim_args[@]}"; fi
-rm -f "$base_shims"; rm -rf "$base_root"
-lake build
-lake exe axioms
+python3 scripts/fetch_plans.py
+ruff check .
+python3 -m pytest -q
+python3 scripts/check_layout.py --plans plans --base origin/main
+python3 scripts/run_analysis.py <Area>/<AnalysisName> --sample ci      # once for every analysis you changed or whose plan changed
 ```
 Iterate until green. Never push red.
 
-While iterating, rebuild only the modules you changed (`lake build Procyon.Some.Module`, plus anything downstream if you changed an API) and keep only the lines you need from each log, e.g. `... 2>&1 | grep -E 'error|✖' | head -40`: everything a command prints stays in your context, and is re-read, for the rest of the round. Run the full commands above once, at the end, before pushing.
+While iterating, run only what your change can affect (one test file, one analysis) and keep only the lines you need from each log, e.g. `... 2>&1 | grep -E 'Error|error|FAILED|MISMATCH' | head -40`: everything a command prints stays in your context, and is re-read, for the rest of the round. Run the full commands above once, at the end, before pushing.
 
-**Do this synchronously, in this one turn.** Run these commands in the FOREGROUND and wait for each to finish — do NOT background the build and then end your turn expecting to be resumed. You are running non-interactively; nothing will resume you, so a build left running in the background is abandoned and the round ends with nothing committed or pushed. Do not yield, stop, or end your turn until you have committed and pushed (below). Pushing is the only thing that preserves your work.
+**Do this synchronously, in this one turn.** Run these commands in the FOREGROUND and wait for each to finish — do NOT background a run and then end your turn expecting to be resumed. You are running non-interactively; nothing will resume you, so a run left in the background is abandoned and the round ends with nothing committed or pushed. Do not yield, stop, or end your turn until you have committed and pushed (below). Pushing is the only thing that preserves your work.
 
 ## Submit
 - Commit the adaptation (message `<type>: <subject>`, imperative present; end the body with `Co-Authored-By: __AGENT__ <noreply@github.com>`).
@@ -52,7 +60,8 @@ While iterating, rebuild only the modules you changed (`lake build Procyon.Some.
   "__BIN__/git-safe-push"
   ```
   This compare-and-swaps the PR branch against the head you started from, so a concurrent agent's work is never silently clobbered. Do NOT run a raw `git push` (nor `--force` / `--force-with-lease`); the wrapper is the only sanctioned push. If it reports the branch moved or the lease was lost, another agent pushed — STOP and say so; do not work around it. A successful push updates the PR; CI re-runs automatically.
-- Do NOT open a new PR; do NOT touch files outside `Procyon/` (and the already-bumped pins).
+- If a number in `reference/ci/` moved, say which, and which statement of the plan changed to move it, in a comment on the PR (`gh pr comment __PR__ --repo eic/Procyon --body-file <file>`).
+- Do NOT open a new PR; do NOT touch files outside `analyses/`, `procyon/` and `plans.lock`.
 
 ## Report
-End with a concise summary: which upstream changes (Mathlib, Physlib or TauCeti) broke or superseded `Procyon/`, how you adapted each, and the exact shim-expiry / `lake build` / `lake exe axioms` result lines proving green + axiom-clean. Do not claim green unless you saw it.
+End with a concise summary: which plans changed between the two pins, which analyses you brought into line and how, every `reference/ci/` table that changed and why, anything in a plan you reported instead of resolving, and the exact result lines of `ruff check`, `pytest`, `scripts/check_layout.py` and each `scripts/run_analysis.py` run. Do not claim green unless you saw it.

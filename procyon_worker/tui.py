@@ -59,7 +59,8 @@ def _kind_note(sv: Survey, name: str) -> tuple[str, str]:
         if opening:
             note = opening[0].reason + extra
         elif not wk.actionable and not wk.suppressed:
-            note = "plans.lock needs no bump PR from us"
+            # Why no bump PR is being opened: level, one already open, or the pin could not be read.
+            note = sv.bump_note or "plans.lock needs no bump PR from us"
     return ready, note
 
 

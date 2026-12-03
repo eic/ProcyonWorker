@@ -89,6 +89,9 @@ def test_survey_ownership_head_pause_and_budget():
         patch.object(survey_mod, "me", return_value="me"),
         patch.object(survey_mod, "can_push", side_effect=AssertionError("no canonical bot PRs")),
         patch.object(gh, "open_prs", return_value=raw),
+        # The bump stage's read of the plans pin is a different subject (tests/plans_pin.py); stubbed
+        # so the count below stays the count of comment reads.
+        patch.object(survey_mod, "bump_decision", return_value=SimpleNamespace(author=False, reason="")),
         patch.object(gh, "_gh", return_value=response) as calls,
     ):
         sv = survey_mod.survey(SimpleNamespace(wid="test"), gh, None, counters, deep=False)

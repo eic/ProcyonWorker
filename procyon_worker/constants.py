@@ -92,7 +92,12 @@ BUMP_HEAD_PREFIX = "bump-plans/"
 # lie on. Both are fixed by the code repo's `procyon.toml` ([plans] lock / branch).
 PLANS_LOCK = "plans.lock"
 PLANS_BRANCH = "main"
-MAX_BUMP_AUTHOR_ERRORS = 3  # consecutive failed bump-authoring rounds for one target commit, then back off
+MAX_BUMP_AUTHOR_ERRORS = 3  # rounds spent opening the bump PR for one target commit; then it needs a human
+# How long a read of the pin and of the plans head is trusted by the survey (which runs every round,
+# and every few seconds under the dashboard). do_bump re-reads both before it spends a round.
+PLANS_PIN_TTL = int(os.environ.get("PROCYON_PLANS_PIN_TTL", "600"))
+# The claim one worker holds while it opens the bump PR, so that a fleet opens one and not one each.
+BUMP_CLAIM_KEY = "bump/plans"
 
 # Backpressure: don't author into the selected analysis scope while this many of our PRs in that scope
 # are open. A fleet of several authoring workers, or a slow merge pipeline, may want more in flight.

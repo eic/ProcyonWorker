@@ -44,7 +44,8 @@ def classify(access, raw=RAW):
     try:
         sv = survey_mod.survey(
             SimpleNamespace(wid="test"),
-            SimpleNamespace(open_prs=lambda: raw),
+            # The pin cannot be read here, so the bump stage offers nothing to open (tests/plans_pin.py).
+            SimpleNamespace(open_prs=lambda: raw, api_jq=lambda _path, _jq: None),
             None,
             Counters(),
             deep=False,

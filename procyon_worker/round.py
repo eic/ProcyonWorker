@@ -218,6 +218,30 @@ class Claims:
             os.environ.pop("PROCYON_CLAIM_REPO", None)
         return True
 
+    def begin_keyed_work(self, key: str, what: str) -> bool:
+        """Take a claim that is not about a PR branch (the bump PR still to be opened) and heartbeat
+        it. Returns False if another worker holds it. Like the branch claim, an error is non-fatal and
+        the round proceeds unclaimed; unlike it, nothing here sets the push arbiter's branch inputs,
+        which the caller owns. The key is exported so git-safe-push re-checks the lease before it pushes."""
+        claim_repo = claims_repo()
+        claim_env = {**os.environ, "CLAIM_REPO": claim_repo}
+        rc = subprocess.run([CLAIM_SH, "acquire", key, str(CLAIM_TTL_S)], capture_output=True, env=claim_env).returncode
+        if rc == 1:
+            log(f"{what} is claimed by another worker — skipping (COOP dedup)")
+            return False
+        os.environ["PROCYON_CLAIM_SH"] = CLAIM_SH
+        if rc == 0:
+            self.held = (key, claim_repo)
+            os.environ["PROCYON_CLAIM_REPO"] = claim_repo
+            os.environ["PROCYON_CLAIM_KEY"] = key
+            self.ctx.add_cleanup(self.release)
+            self.start_heartbeat(key, claim_repo)
+        else:
+            log(f"claim acquire for {what} errored (rc={rc}) against {claim_repo} — proceeding unclaimed")
+            os.environ.pop("PROCYON_CLAIM_KEY", None)
+            os.environ.pop("PROCYON_CLAIM_REPO", None)
+        return True
+
     def start_heartbeat(self, key: str, claim_repo: str) -> None:
         rfd, wfd = os.pipe()
         os.set_inheritable(rfd, True)
