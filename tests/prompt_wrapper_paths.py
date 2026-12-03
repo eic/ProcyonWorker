@@ -16,7 +16,7 @@ This harness pins the four properties that keep that true:
   2. Every prompt that invokes a wrapper invokes it through `__BIN__`, never bare.
   3. Every bundled prompt renders with no placeholder left, using exactly the keys its call site
      passes — a leaked `__BIN__/git-safe-push` is the very failure being fixed.
-  4. The two bump prompts keep the pin and verify with the code repository's own commands.
+  4. Every prompt verifies with the code repository's own commands and keeps its hard rules.
   5. `fill_prompt` raises on an unfilled placeholder in a bundled prompt, and stays quiet for a
      prompt served from elsewhere (only the bundled prompts' placeholder sets are ours to check).
 
@@ -55,13 +55,12 @@ CALL_SITES = {
         RUBRICS="/opt/rubrics/rubrics.md",
     ),
     "analysis.md": dict(
-        ONLY="CFSGStatement",
+        ONLY="Inclusive",
         SKIP="none",
         CLAIMED="none",
         AGENT="Claude Code",
         FORK="alice",
         WORKERID="worker5",
-        PLANS_DIR="/opt/analysis/ProcyonAnalyses",
         REVIEW_DIR="/opt/review",
         RUBRICS="/opt/rubrics/rubrics.md",
         SOURCE_GUIDANCE="",
@@ -115,25 +114,70 @@ def main():
         )
     check("every bundled prompt has a call site", {p.name for p in PROMPTS.glob("*.md")} == set(CALL_SITES))
 
-    # 4) The bump prompts keep the pin and verify with the code repository's own commands. Both the
-    # repair of a red bump PR and the opening of a new one run the layout check (which is what
-    # refuses a pin moved backward or off plans `main`) and the analysis in its container, and both
-    # forbid making a table agree by hand.
-    for name in ("bump.md", "bump-open.md"):
+    # 4) Every prompt speaks Procyon: it verifies with the code repository's own commands (the layout
+    # check is what refuses a pin moved backward or off plans `main`, and run_analysis.py is what
+    # runs the analysis in its container and compares the tables), it keeps the rules a round must
+    # not break, and no Lean build command survives from the upstream prompts.
+    VERIFY = (
+        "python3 scripts/fetch_plans.py",
+        "ruff check .",
+        "python3 -m pytest -q",
+        "python3 scripts/check_layout.py --plans plans --base origin/main",
+        "python3 scripts/run_analysis.py <Area>/<AnalysisName> --sample ci",
+    )
+    RUBRICS = (
+        "correctness reproducibility scope bias statistics reuse attribution "
+        "systematics validation workflow-design nomenclature documentation presentation"
+    ).split()
+    for p in sorted(PROMPTS.glob("*.md")):
+        name, prompt = p.name, p.read_text()
+        verify = prompt.split("## Verify before pushing")[1].split("\n## ")[0]
+        for command in VERIFY:
+            check(f"{name}: verifies with `{command}`", command in verify)
+        check(f"{name}: runs synchronously", "**Do this synchronously, in this one turn.**" in prompt)
+        check(f"{name}: never edits a table by hand", bool(re.search(r"never (edit|merge) a table by hand", prompt)))
+        check(
+            f"{name}: never writes reference/full/", bool(re.search(r"(?i)never write under `reference/full/`", prompt))
+        )
+        check(
+            f"{name}: never writes to the plans repository", bool(re.search(r"issue in `?eic/ProcyonAnalyses", prompt))
+        )
+        check(f"{name}: values come from the plan", "`PLAN` (`workflow/common.smk`)" in prompt)
+        check(f"{name}: blinding", "`blinding.unblinded` is `false`" in prompt)
+        check(f"{name}: ends with a report", "\n## Report" in prompt)
+        check(
+            f"{name}: nothing of the Lean toolchain",
+            not re.search(r"\blake\b|\bLean\b|Mathlib|\bsorry\b|axiom|Physlib|namespace", prompt),
+        )
+    for name in ("bump.md", "bump-open.md", "rebase.md"):
+        check(f"{name}: the pin moves forward only", "moves forward only" in (PROMPTS / name).read_text())
+    # The rubrics: the authoring prompts cite all thirteen, and every self-review names the seven that
+    # can block a PR.
+    for name in ("analysis.md", "bump-open.md", "fix.md"):
         prompt = (PROMPTS / name).read_text()
-        for command in (
-            "python3 scripts/fetch_plans.py",
-            "ruff check .",
-            "python3 -m pytest -q",
-            "python3 scripts/check_layout.py --plans plans --base origin/main",
-            "python3 scripts/run_analysis.py <Area>/<AnalysisName> --sample ci",
-        ):
-            check(f"{name}: verifies with `{command}`", command in prompt.split("## Verify before pushing")[1])
-        check(f"{name}: the pin moves forward only", "moves forward only" in prompt)
-        check(f"{name}: never edits a table by hand", "never edit a table by hand" in prompt)
-        check(f"{name}: never writes reference/full/", "Never write under `reference/full/`" in prompt)
-        check(f"{name}: never writes to the plans repository", "issue in eic/ProcyonAnalyses" in prompt)
-        check(f"{name}: no Lean build command", not re.search(r"\blake\b|\bLean\b|Mathlib", prompt))
+        check(f"{name}: cites every rubric", all(re.search(rf"\b{re.escape(r)}\b", prompt) for r in RUBRICS))
+    for name in ("analysis.md", "bump.md", "bump-open.md"):
+        review = (PROMPTS / name).read_text().split("## Review your own diff, before you verify")[1].split("\n## ")[0]
+        check(
+            f"{name}: the self-review names the seven blocking rubrics",
+            all(f"`{r}`" in review or f"**{r}**" in review for r in RUBRICS[:7]),
+        )
+    analysis = (PROMPTS / "analysis.md").read_text()
+    for section in (
+        "## Choose a target",
+        "## Claim your target",
+        "## Hard rules of the repo",
+        "## If the target won't close",
+        "## Submit",
+    ):
+        check(f"analysis.md keeps the section {section!r}", section in analysis)
+    check("analysis.md: only plans active at the pinned commit", "`status: active` at the pinned commit" in analysis)
+    check("analysis.md: the Analysis line names the plan", "`Analysis: <Area>/<AnalysisName>`" in analysis)
+    check(
+        "analysis.md: the marker is the coordination contract's",
+        '<!--procyon-target:v1 {"analysis":"<Area>/<AnalysisName>","id":"<target-id>"}-->' in analysis,
+    )
+    check("analysis.md: reference/ci/ is written by the tool", "--sample ci --update-reference" in analysis)
     opening = fill_prompt(PROMPTS / "bump-open.md", **CALL_SITES["bump-open.md"])
     subs = CALL_SITES["bump-open.md"]
     check(
@@ -147,11 +191,11 @@ def main():
     # copied from other contributors' intention issues, which is untrusted and documented as
     # fail-open: a claim containing a `__WORD__` must not abort the round, and one containing a real
     # placeholder must not be rewritten by a later substitution.
-    hostile = dict(CALL_SITES["analysis.md"], CLAIMED="avoid the __FOO__ lemma and __BIN__ helpers")
+    hostile = dict(CALL_SITES["analysis.md"], CLAIMED="avoid the __FOO__ target and __BIN__ helpers")
     try:
         out = fill_prompt(PROMPTS / "analysis.md", **hostile)
         check("an untrusted claim containing __WORD__ does not abort the round", True)
-        check("that claim survives verbatim", "avoid the __FOO__ lemma and __BIN__ helpers" in out)
+        check("that claim survives verbatim", "avoid the __FOO__ target and __BIN__ helpers" in out)
         check("a claim's __BIN__ is not rewritten", out.count(hostile["BIN"] + "/git-safe-push") == 1)
     except tc.config.Die:
         check("an untrusted claim containing __WORD__ does not abort the round", False)

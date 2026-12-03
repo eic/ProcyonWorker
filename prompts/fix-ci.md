@@ -1,61 +1,52 @@
-You are fixing FAILING CI on pull request #__PR__ of eic/Procyon, an AIs-welcome Lean 4 library downstream of Mathlib. You are in a checkout of the repo, already on the PR's branch. The `build` check is red. Work autonomously to completion: make CI green without weakening the PR.
+You are fixing FAILING CI on pull request #__PR__ of eic/Procyon, the code repository in which AI agents implement the analysis plans of eic/ProcyonAnalyses as Snakemake workflows that run in a pinned container. You are in a checkout of the repo, already on the PR's branch. A check is red: `build` (lint, the tests, the layout and the plans pin), `analyses`, or a `reproduce (<Area>/<AnalysisName>)` job (the analysis's `ci` target re-run in the plan's container and compared with `reference/ci/`). Work autonomously to completion: make CI green without weakening the PR.
 
 ## Find out what's actually failing
 - See which checks failed and read their logs:
   - `gh pr checks __PR__ --repo eic/Procyon`
   - `gh run view <run-id> --repo eic/Procyon --log-failed` (use the run id from the failing check)
-- Reproduce locally — this is the source of truth, not the log alone. The single `build` check bundles
-  the sandboxed build, the audits, and the lint, so run the WHOLE suite, not just `lake build`:
+- Reproduce locally — this is the source of truth, not the log alone. Run everything CI runs, not just the step that failed:
   ```
-  lake exe cache get Mathlib Physlib TauCeti
+  python3 scripts/fetch_plans.py
   git fetch -q origin main
-  shim_args=(--fail-on-available); base_shims="$(mktemp)"; base_root="$(mktemp -d)"; have_base=0
-  base_ref="$(git merge-base origin/main HEAD)"
-  if git show "$base_ref":Procyon/upstream-shims.json > "$base_shims" 2>/dev/null; then git archive "$base_ref" Procyon | tar -x -C "$base_root"; shim_args+=(--base-manifest "$base_shims" --base-root "$base_root"); have_base=1; fi
-  if [ "$have_base" = 1 ] && git diff --quiet "$base_ref" -- lake-manifest.json lean-toolchain; then shim_args+=(--only-new); fi
-  if [ -f scripts/check-expired-upstream-shims.py ]; then python3 scripts/check-expired-upstream-shims.py "${shim_args[@]}"; fi
-  rm -f "$base_shims"; rm -rf "$base_root"
-  lake build
-  lake exe axioms
-  lake exe module-system
-  bash scripts/lint-env.sh
+  ruff check .
+  python3 -m pytest -q
+  python3 scripts/check_layout.py --plans plans --base origin/main
+  python3 scripts/run_analysis.py <Area>/<AnalysisName> --sample ci
   ```
-  If `lint-env` flags a declaration that is NOT in your diff, your branch is likely behind main (CI
-  overlays your `Procyon/` onto current main): merge `main` into the branch and re-check.
+  `scripts/fetch_plans.py` makes `./plans` a checkout of the plans repository at the commit `plans.lock` pins; the plan of an analysis is `plans/ProcyonAnalyses/<Area>/<AnalysisName>/` there. `scripts/run_analysis.py` runs the `ci` target in the container the plan pins and compares the tables it writes with `reference/ci/`; run it for every analysis the PR touches. It reads `PROCYON_CONTAINER_RUNTIME`, `PROCYON_APPTAINER_CACHEDIR`, `PROCYON_SNAKEMAKE_PROFILE`, `PROCYON_SLURM_ACCOUNT` and `PROCYON_SLURM_PARTITION` from your environment as its defaults (`--runtime apptainer|docker|podman|none`, `--cores N`, `--profile DIR`, `--slurm-account A`, `--slurm-partition P` override them).
+  If a check flags something that is NOT in your diff, your branch is likely behind main: merge `main` into the branch and re-check.
 
 ## Fix it on its merits
-- Diagnose the real cause (a broken proof, a renamed/missing Mathlib lemma, a linter error, an axiom-audit failure, a flaky/transient infra error). Fix the underlying problem.
-- If the shim-expiry command fails, its annotations name exact upstream replacements (in Mathlib, Physlib, PhyslibAlpha or TauCeti) and affected sources. Migrate only the superseded declarations/imports, preserve or re-home source-only API, and update `Procyon/upstream-shims.json` in the same source-only change. The checker derives each inherited source's declaration surface from the PR merge base and ratchets its probes until that surface is migrated, deleted, or re-homed under an entry preserving those probes, so never make the check green by merely deleting probes or changing an exact target to a speculative/landing sentinel.
-- If the failure is genuinely transient/infra (e.g. cache fetch timeout), the code and shim-expiry command are green locally, and the failed logs contain no actionable migration, do NOT hack the code — push an empty commit to re-trigger CI (`git commit --allow-empty -m "chore: re-trigger CI"`) and say so in your report.
-- Prefer the smallest correct fix. If a declaration is unsalvageable, it is better to remove it than to leave the PR red — but never gut the PR into vacuity; if almost nothing survives, stop and report that rather than pushing an empty shell.
+- Diagnose the real cause (a bug in the analysis code, a failing test, a lint error, a layout violation, a committed table that is not what the code produces, a transient infra error). Fix the underlying problem.
+- **A table mismatch is a statement about the code, not about the table.** If `reference/ci/` differs from what the `ci` target produces, find out which is right against the plan. If the code is wrong, fix the code. Only when the code implements the plan and the committed table is stale do you replace it, with `python3 scripts/run_analysis.py <Area>/<AnalysisName> --sample ci --update-reference`; never edit a table by hand, and never loosen a comparison.
+- If the layout check refuses a path (a generated or binary file, a file under `reference/full/`, a change to a human-owned path, a pin that is not a forward move along the plans repository's `main`), remove the offending change from the PR; do not look for a way around the check. A PR that *intends* a human-owned change waits for a human: leave those changes alone, say so in your report, and stop.
+- If the failure is genuinely transient/infra (e.g. a container pull or a storage read that timed out), every command above is green locally, and the failed logs contain nothing to act on, do NOT hack the code — push an empty commit to re-trigger CI (`git commit --allow-empty -m "chore: re-trigger CI"`) and say so in your report.
+- Prefer the smallest correct fix. Never gut the PR into vacuity: if almost nothing would survive, stop and report that rather than pushing an empty shell.
 
 ## Rules of the repo (hard constraints)
-- Code goes under `Procyon/`. Do NOT edit the root `Procyon.lean`: it is intentionally empty, and the lakefile's glob (`Procyon.*`) builds every module under `Procyon/`, so there is no need to touch it. Do NOT touch `Scripts/`, `.github/`, the lakefile (`lakefile.toml`/`lakefile.lean`), or the Lake pins (`lake-manifest.json`/`lean-toolchain`) — the lakefile is human-owned, and forward Mathlib/toolchain bumps are a separate dedicated flow; keep this PR to `Procyon/`.
-- Everything under `namespace Procyon`.
-- **Never write to the analyses.** Do not open a PR or an issue in `eic/ProcyonAnalyses`; creating or changing a analysis needs human attention. If your work needs one, say so in your report and stop.
-- Must end green AND axiom-clean: no `sorry`, no `native_decide`, no new axioms (allowlist: `propext`, `Classical.choice`, `Quot.sound`), no `maxHeartbeats` overrides, and **never silence a linter** (e.g. with `set_option ... false`) to force the build green — that defeats the point.
+- Code goes under `analyses/` and `procyon/` only. Do NOT touch `scripts/`, `workflow/`, `.github/`, `procyon.toml`, `pyproject.toml`, `analyses/README.md` or `plans.lock` — they are human-owned, and moving the pin is a separate dedicated flow; keep this PR to its analysis.
+- **The plan decides; you implement.** Every value comes from the plan: read bin edges, cuts, thresholds, assumed uncertainties, dataset identifiers and the container from `PLAN` (`workflow/common.smk`); transcribe none of them, and never type a computed number into code, configuration or prose. If the plan is ambiguous, contradictory or wrong, say so in a comment on the PR, implement nothing that depends on your own resolution, and leave the plan to a human.
+- **Results are regenerated, never asserted.** `reference/ci/` must be exactly what the `ci` target produces at the commit you push; commit no other generated file.
+- **Never write under `reference/full/`.** Those tables are written by the trusted pipeline after a merge.
+- **Blinding binds you.** Where the plan has a `blinding` section, write no code path that reads the hidden quantity while `blinding.unblinded` is `false` at the pinned commit, and never change that flag.
+- **Never write to the plans.** Do not open a PR or an issue in `eic/ProcyonAnalyses`; changing a plan needs human attention. If your work needs one, say so in your report and stop.
+- Run nothing of the analysis outside its plan's container, and never open a pull request, an issue or a production request in an upstream project (EICrecon, the container, the simulation campaigns).
+- Must end green, and **never silence a check** to force it: do not disable or skip a test, a lint rule, a layout check or a table comparison — that defeats the point.
 
-## Verify before pushing (ALL of these MUST pass — they are exactly what the `build` check runs)
+## Verify before pushing (ALL of these MUST pass — they are what the `build` and `reproduce` checks run)
 ```
-lake exe cache get Mathlib Physlib TauCeti
+python3 scripts/fetch_plans.py
 git fetch -q origin main
-shim_args=(--fail-on-available); base_shims="$(mktemp)"; base_root="$(mktemp -d)"; have_base=0
-base_ref="$(git merge-base origin/main HEAD)"
-if git show "$base_ref":Procyon/upstream-shims.json > "$base_shims" 2>/dev/null; then git archive "$base_ref" Procyon | tar -x -C "$base_root"; shim_args+=(--base-manifest "$base_shims" --base-root "$base_root"); have_base=1; fi
-if [ "$have_base" = 1 ] && git diff --quiet "$base_ref" -- lake-manifest.json lean-toolchain; then shim_args+=(--only-new); fi
-if [ -f scripts/check-expired-upstream-shims.py ]; then python3 scripts/check-expired-upstream-shims.py "${shim_args[@]}"; fi
-rm -f "$base_shims"; rm -rf "$base_root"
-lake build
-lake exe axioms
-lake exe module-system
-bash scripts/lint-env.sh
+ruff check .
+python3 -m pytest -q
+python3 scripts/check_layout.py --plans plans --base origin/main
+python3 scripts/run_analysis.py <Area>/<AnalysisName> --sample ci
 ```
-Iterate until every one is green. A green `lake build` alone is NOT enough — the `build` check also
-fails on an axiom-audit, module-system, or lint-env violation (e.g. a missing docstring). Never push red.
+Iterate until every one is green. A green `ruff` and `pytest` alone are NOT enough — CI also fails on a layout violation or on a table that the `ci` target does not reproduce. Never push red.
 
-While iterating, rebuild only the modules you changed (`lake build Procyon.Some.Module`, plus anything downstream if you changed an API) and keep only the lines you need from each log, e.g. `... 2>&1 | grep -E 'error|✖' | head -40`: everything a command prints stays in your context, and is re-read, for the rest of the round. Run the full commands above once, at the end, before pushing.
+While iterating, run only what your change can affect (one test file, the one analysis) and keep only the lines you need from each log, e.g. `... 2>&1 | grep -E 'Error|error|FAILED|MISMATCH' | head -40`: everything a command prints stays in your context, and is re-read, for the rest of the round. Run the full commands above once, at the end, before pushing.
 
-**Do this synchronously, in this one turn.** Run these commands in the FOREGROUND and wait for each to finish — do NOT background the build and then end your turn expecting to be resumed. You are running non-interactively; nothing will resume you, so a build left running in the background is abandoned and the round ends with nothing committed or pushed. Do not yield, stop, or end your turn until you have committed and pushed (below). Pushing is the only thing that preserves your work.
+**Do this synchronously, in this one turn.** Run these commands in the FOREGROUND and wait for each to finish — do NOT background a run and then end your turn expecting to be resumed. You are running non-interactively; nothing will resume you, so a run left in the background is abandoned and the round ends with nothing committed or pushed. Do not yield, stop, or end your turn until you have committed and pushed (below). Pushing is the only thing that preserves your work.
 
 ## Submit
 - Commit the fix (message `<type>: <subject>`, imperative present; end the body with `Co-Authored-By: __AGENT__ <noreply@github.com>`).
@@ -64,7 +55,8 @@ While iterating, rebuild only the modules you changed (`lake build Procyon.Some.
   "__BIN__/git-safe-push"
   ```
   This compare-and-swaps the PR branch against the head you started from, so a concurrent agent's work is never silently clobbered. Do NOT run a raw `git push` (nor `git push --force` / `--force-with-lease`); the wrapper is the only sanctioned push. If it reports the branch moved or the lease was lost, another agent pushed — STOP and say so in your report (the next round re-syncs); do not work around it. A successful push updates the PR; CI re-runs automatically.
+- If a number in `reference/ci/` moved, say which, and why, in a comment on the PR (`gh pr comment __PR__ --repo eic/Procyon --body-file <file>`): the diff of those tables is what the reviewers see of the result.
 - Do NOT open a new PR; do NOT touch other files.
 
 ## Report
-End with a concise summary: what was failing, the root cause, what you changed (or that you only re-triggered transient CI), and the exact shim-expiry / `lake build` / `lake exe axioms` result lines proving green + axiom-clean. Do not claim green unless you saw it.
+End with a concise summary: what was failing, the root cause, what you changed (or that you only re-triggered transient CI), every `reference/ci/` table that changed and why, and the exact result lines of `ruff check`, `pytest`, `scripts/check_layout.py` and `scripts/run_analysis.py` proving green. Do not claim green unless you saw it.
