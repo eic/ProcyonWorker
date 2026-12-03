@@ -1054,7 +1054,7 @@ def cmd_doctor(args) -> int:
         elif shared_claims_granted():
             note = f"{CLAIMS} — shared, so you de-duplicate against every operator"
         else:
-            note = f"your fork — de-duplicates within your fleet; {CLAIMS} opens on your first merged PR"
+            note = f"your fork — de-duplicates within your fleet; a maintainer grants push access to {CLAIMS} by hand"
         rows.append(("claims", True, note))
     rows.extend(runtime.doctor_rows())
     rows.append(("pi", _have("pi"), "for --agent deepseek/minimax"))

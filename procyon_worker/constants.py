@@ -15,9 +15,11 @@ PLANS = "eic/ProcyonAnalyses"
 REVIEW = "eic/ProcyonReview"
 
 # The shared cooperative-claim namespace: a repository that holds nothing but `refs/procyon-claims/*`
-# leases, so operators can coordinate without anyone holding write access to canonical. Push access is
-# granted automatically to the author of any merged Procyon PR (canonical's `claims-access` workflow);
-# until then a worker claims in its own fork instead. See github.claims_repo.
+# leases, so operators can coordinate without anyone holding write access to canonical. It exists.
+# Push access to it is granted by hand, by a maintainer, to an account that asks: Procyon has no
+# `claims-access` workflow or App that grants it on a merged PR, as upstream does. A worker uses it
+# once its account can push there; until then it claims in its own fork instead. See
+# github.claims_repo.
 CLAIMS = "eic/procyon-claims"
 
 

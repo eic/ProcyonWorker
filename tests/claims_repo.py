@@ -113,6 +113,22 @@ def fork_when_access_is_unknown():
         assert gh_mod.claims_repo() == "alice/Procyon"
 
 
+def exists_without_access_costs_two_reads_and_no_write():
+    # The shared repository exists and this account was never granted push access: public (push is
+    # false) or private (the probe fails, since we cannot see it). Either way the worker reads the
+    # repository's permissions and its own invitations, changes nothing, and claims in the fork.
+    for push in ("false", None):
+        with Stub(push=push, invitations="") as s:
+            assert gh_mod.claims_repo() == "alice/Procyon"
+            assert [c[:3] for c in s.calls] == [
+                ["gh", "api", f"repos/{CLAIMS}"],
+                ["gh", "api", "/user/repository_invitations"],
+            ], s.calls
+            assert not any("-X" in c for c in s.calls), "no write: nothing is requested, invited or accepted"
+            assert gh_mod.claims_repo() == "alice/Procyon"
+            assert len(s.calls) == 2, "resolved once per process, not once per claim"
+
+
 def pending_invitation_is_accepted_then_shared():
     class Accepting(Stub):
         def _gh_run(self, argv, **kwargs):
@@ -161,6 +177,10 @@ fails = sum(
         ("the shared namespace is used once push access is granted", shared_when_granted),
         ("an ungranted account falls back to its own fork", fork_when_not_granted),
         ("an unknown access answer falls back to the fork", fork_when_access_is_unknown),
+        (
+            "the repository existing without access costs two reads and no write",
+            exists_without_access_costs_two_reads_and_no_write,
+        ),
         ("a pending invitation is accepted and the namespace re-checked", pending_invitation_is_accepted_then_shared),
         ("no other repository's invitation is ever accepted", only_the_claims_invitation_is_ever_accepted),
         ("an invitation that cannot be accepted falls through to the fork", an_unacceptable_invitation_falls_through),

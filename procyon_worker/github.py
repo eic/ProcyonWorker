@@ -70,7 +70,7 @@ def _resolve_claims_repo() -> str:
     you cannot push to is worse than no claim at all: every `acquire` errors, every worker proceeds
     unclaimed, and a fleet of four spends four subscriptions on one report. The fork always works, so
     a brand-new operator de-duplicates within their own fleet on day one; CLAIMS then widens that to
-    every operator, and is granted automatically on their first merged PR.
+    every operator with access, once a maintainer has granted this account push access by hand.
 
     `can_push` returning None (network, rate limit, or a private CLAIMS we cannot see) picks the fork:
     guessing "shared" and being wrong costs a failed claim on every task for the rest of the round,
@@ -86,15 +86,18 @@ def _resolve_claims_repo() -> str:
         log(f"claims: no writable claim namespace ({e}) — rounds will proceed unclaimed")
         return CLAIMS
     log(
-        f"claims: {fork} (your fork — de-duplicating within your own fleet; this account cannot push "
-        f"to a shared namespace {CLAIMS}, which does not exist yet)"
+        f"claims: {fork} (your fork — de-duplicating within your own fleet; this account has no push "
+        f"access to the shared namespace {CLAIMS}, which a maintainer grants by hand)"
     )
     return fork
 
 
 def shared_claims_granted() -> bool:
     """Can this account push to the shared claim namespace? Accepts a pending invitation first, so an
-    operator whose grant landed between rounds does not have to do anything by hand."""
+    operator whose grant landed between rounds does not have to do anything more by hand.
+
+    Without access this costs two reads (the repository's permissions, this account's own pending
+    invitations) and writes nothing: the worker never asks for access and never invites anyone."""
     if can_push(CLAIMS) is True:
         return True
     return accept_claims_invitation() and can_push(CLAIMS) is True
@@ -103,9 +106,10 @@ def shared_claims_granted() -> bool:
 def accept_claims_invitation() -> bool:
     """Accept a pending collaborator invitation to CLAIMS, and to nothing else. True if one was accepted.
 
-    Access to the shared namespace is granted automatically, but GitHub grants it as an *invitation*:
-    left unaccepted it sits in the operator's email while their workers keep colliding, and repository
-    invitations expire after seven days. So the worker accepts its own. The `full_name` match is exact
+    A maintainer grants access to the shared namespace by hand, and GitHub delivers that grant to an
+    outside account as an *invitation*: left unaccepted it sits in the operator's email while their
+    workers keep colliding, and repository invitations expire after seven days. So the worker accepts
+    its own. The `full_name` match is exact
     and no other invitation is ever touched — this must not become an "accept whatever GitHub offers"
     button. Best-effort: any failure just means we fall through to the fork."""
     jq = f'[.[] | select(.repository.full_name == "{CLAIMS}") | .id] | first // empty'
