@@ -1,0 +1,255 @@
+"""epsiloneridani_worker.config — per-worker Config resolution, the roadmap/claims env dials, worker-slot
+locking, and logging."""
+
+from __future__ import annotations
+
+import fcntl
+import os
+import re
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from .constants import ROADMAP
+from .paths import HERE
+
+_SCP_GIT_URL_RE = re.compile(r"^[^/@\s]+@[^:\s]+:.+$")
+
+
+def is_git_url(value: str) -> bool:
+    """Whether value has a URL shape accepted by `git clone` (including scp-style SSH URLs)."""
+    try:
+        scheme = urlsplit(value).scheme.lower()
+    except ValueError:
+        return False
+    return scheme in {"http", "https", "ssh", "git", "file"} or bool(_SCP_GIT_URL_RE.fullmatch(value))
+
+
+def roadmap_only() -> str | None:
+    """The single roadmap area the worker steers toward, as the operator set it — read live from the
+    env each call so the TUI's [o] key can change it and have both the survey display and any launched
+    round pick it up (children inherit EPSILONERIDANI_ROADMAP_ONLY). Tri-state: None = unset, so a fresh
+    random area is picked per round (see do_roadmap); "" = all areas; else the area name. There is
+    deliberately no baked-in default, and nothing here consults the dashboard prefs — a bare CLI run
+    resolves only from the env + the live area list, never from a saved dashboard preference."""
+    return os.environ.get("EPSILONERIDANI_ROADMAP_ONLY")
+
+
+def roadmap_skip() -> list[str]:
+    """Roadmap areas to exclude from selection (so concurrent workers can divide the roadmap), read
+    live from the env each call — the TUI's [x] key and any launched round both see changes (children
+    inherit EPSILONERIDANI_ROADMAP_SKIP). Comma-separated; whitespace and empty entries are dropped; the
+    result is deduped and sorted. Returns [] when unset/blank. Shapes the auto-random pick and the
+    "all areas" (any) case; an explicit --roadmap-only area takes precedence over it (see do_roadmap)."""
+    raw = os.environ.get("EPSILONERIDANI_ROADMAP_SKIP", "")
+    return sorted({tok for tok in (t.strip() for t in raw.split(",")) if tok})
+
+
+def roadmap_extra_identities() -> list[str]:
+    """Additional GitHub logins, beyond the worker's own `gh auth` identity, whose registered
+    intentions this worker should treat as its own (so it won't avoid targets they've claimed).
+    Comma-separated, read live from EPSILONERIDANI_ROADMAP_EXTRA_IDENTITIES; deduped and lowercased.
+    Returns [] when unset/blank. Never hardcodes an account: who the worker is is whoever ran
+    `gh auth`; this only widens that set when the operator opts in."""
+    raw = os.environ.get("EPSILONERIDANI_ROADMAP_EXTRA_IDENTITIES", "")
+    return sorted({tok.lower() for tok in (t.strip() for t in raw.split(",")) if tok})
+
+
+def respect_claims() -> bool:
+    """Whether roadmap workers avoid targets claimed by other contributors on the intentions
+    board. On by default; read live from EPSILONERIDANI_RESPECT_CLAIMS so --ignore-claims (which sets it
+    false) is inherited by loop children."""
+    return os.environ.get("EPSILONERIDANI_RESPECT_CLAIMS", "true").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _only_label(sv=None) -> str:
+    """Friendly render of the roadmap-only area for the status bar. Prefers the survey's sanitized
+    value ("auto"/"any"/area); falls back to the raw env tri-state before the first survey lands."""
+    v = sv.roadmap_only if (sv is not None and sv.roadmap_only) else roadmap_only()
+    if v is None or v == "auto":
+        return "auto (random each round)"
+    return "all areas" if v in ("", "any") else v
+
+
+def _skip_label(sv=None) -> str:
+    """Friendly render of the skipped roadmap areas for the status bar."""
+    areas = sv.roadmap_skip if (sv is not None and sv.roadmap_skip) else roadmap_skip()
+    return ", ".join(areas) if areas else "none"
+
+
+def roadmap_areas(gh) -> list[str]:
+    """The roadmap areas a user can steer toward: the subdirectories of the roadmap repo (each
+    holds a README.md + Suggested.lean). Listed over the API so the TUI can offer a picker. Returns []
+    if it can't be fetched (the picker then falls back to free-text entry)."""
+    out = gh.api_jq(f"repos/{ROADMAP}/contents/EpsilonEridaniRoadmap", '.[] | select(.type=="dir") | .name')
+    return sorted(out.splitlines()) if out else []
+
+
+def sanitize_wid(raw: str) -> str:
+    s = raw.lower()
+    return re.sub(r"[^a-z0-9-]", "-", s)
+
+
+# Slots held by the current process for its whole life. The fds must NOT be closed (closing releases the
+# flock and frees the slot); keeping the ints here also documents the intentional hold and prevents any
+# tooling from flagging them as leaks.
+_HELD_SLOTS: list[int] = []
+
+
+def acquire_slot(wid: str) -> bool:
+    """Hold an instance lock on this worker slot for the life of the process, returning False if another
+    process already holds it. The lock auto-releases on exit/crash (the kernel drops the flock), so a
+    restart reclaims the slot — reusing its seeded $HOME and recognising its own leases. Mirrors
+    RoundContext's flock-NB pattern, one level up (per process, not per round)."""
+    state = HERE / "state" / wid
+    state.mkdir(parents=True, exist_ok=True)
+    fd = os.open(state / "instance.lock", os.O_CREAT | os.O_WRONLY, 0o644)
+    os.set_inheritable(fd, False)  # spawned rounds take their own round.lock; don't inherit this one
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return False
+    _HELD_SLOTS.append(fd)
+    return True
+
+
+def worker_id(n: int) -> str:
+    """The id of worker number `n`, zero-padded to two digits (worker01 ... worker99, then worker100),
+    so ids sort the way they count in listings, state directories and logs."""
+    return f"worker{n:02d}"
+
+
+def auto_assign_wid(limit: int = 64) -> str:
+    """Pick the lowest-numbered free worker slot (worker01, worker02, ...) and hold it, so several
+    `work --loop` terminals on one host get distinct ids without the operator hand-numbering them."""
+    for n in range(1, limit + 1):
+        wid = worker_id(n)
+        if acquire_slot(wid):
+            return wid
+    raise Die(f"all {limit} worker slots are busy — pass an explicit --worker-id")
+
+
+@dataclass(frozen=True)
+class Config:
+    """Resolved per-worker configuration (paths derived from the worker id)."""
+
+    wid: str
+    home: Path  # the LOGIN home: where per-user credential stores live (macOS Keychain, gh, git)
+    data_home: Path  # the worker's own data root: per-worker, and independent of where $HOME points
+    state: Path  # HERE/state/<wid>
+    checkout: Path  # host authoring checkout
+    store_dir: Path  # epsiloneridani-review persistent store
+    sbcache: Path  # scoreboard meta cache dir
+    logdir: Path  # HERE/logs/<wid>
+    quota_cache: Path  # raw provider usage responses
+
+    @property
+    def store(self) -> Path:
+        return self.store_dir / "ledger.json"
+
+    @staticmethod
+    def resolve(worker_id: str | None = None, home: Path | None = None) -> Config:
+        wid = sanitize_wid(worker_id or os.environ.get("EPSILONERIDANI_WORKER_ID", "default") or "default")
+        # Export the resolved id so claim.sh (acquire / heartbeat-renew / git-safe-push's lease check)
+        # all share ONE stable owner identity. Without this it falls back to `hostname-$$`, a different
+        # owner per claim.sh invocation, so in host mode a worker can't renew or recognise its own
+        # branch/<pr> lease and git-safe-push fails closed with "lease lost (another agent took over)".
+        os.environ["EPSILONERIDANI_WORKER_ID"] = wid
+        # Lake may otherwise leave a cache hit only in its local store, where EpsilonEridani's later
+        # `lake exe axioms` and `lake exe module-system` audits cannot resolve it. Enable the store
+        # and restore its artifacts into the build directory as one default policy. A manager's
+        # per-worker `env` table is already present by this point, so setdefault preserves explicit
+        # experiments and opt-outs.
+        os.environ.setdefault("LAKE_ARTIFACT_CACHE", "1")
+        os.environ.setdefault("LAKE_RESTORE_ARTIFACTS", "1")
+        h = home or Path(os.environ.get("HOME", os.path.expanduser("~")))
+        # Two different homes, and conflating them is what made the macOS isolation change risky.
+        # `home` answers "whose credentials?" and must follow the login user, because the macOS
+        # Keychain, gh and git are per-login-user stores. `data_home` answers "whose working data?"
+        # and must follow the WORKER, because the review store holds an outbox of unpublished
+        # records and the scoreboard/thread ids: point it somewhere new and a worker silently
+        # abandons reviews it never sent and re-posts scoreboards it already posted.
+        #
+        # isolate_home() exports $EPSILONERIDANI_DATA_HOME (children inherit it); an unisolated worker has
+        # none and its data lives under the login home exactly as before. Every isolated worker's
+        # data path is therefore the same one it had when isolation moved $HOME, on both platforms,
+        # so nothing migrates.
+        dh = Path(os.environ.get("EPSILONERIDANI_DATA_HOME") or h)
+        state = HERE / "state" / wid
+        # Per-worker, per-repository claim scratch. claim.sh defaults this under $HOME, which was
+        # per-worker only while $HOME moved; use the worker data root while letting a dynamic
+        # CLAIM_REPO select its own child store. An explicit CLAIM_GITDIR still overrides the base.
+        os.environ.setdefault("CLAIM_GITDIR_BASE", str(dh / ".cache" / "epsiloneridani-claims"))
+        return Config(
+            wid=wid,
+            home=h,
+            data_home=dh,
+            state=state,
+            checkout=HERE / "checkouts" / wid / "EpsilonEridani",
+            store_dir=dh / ".cache" / "epsiloneridani-review" / wid / "store" / "eic__EpsilonEridani",
+            sbcache=state / "cache" / "scoreboard",
+            logdir=HERE / "logs" / wid,
+            quota_cache=state / "cache",
+        )
+
+
+_LOG_FH = None  # set by set_log_file(): tee log() to a per-worker file
+
+_ANSI_RE = re.compile(r"\033\[[0-9;]*m")  # strip color codes from the on-disk copy
+
+
+def set_log_file(logdir: Path) -> None:
+    """Tee log() output to a per-worker file so a worker's activity is readable ON DISK, not only on the
+    terminal it was launched from (a loop run directly in a shell otherwise leaves no log to inspect).
+    The loop driver picks ONE timestamped file and exports its path so every round child appends to the
+    SAME file — one continuous session log per worker; a standalone round with no parent makes its own.
+    Idempotent and best-effort: a failure to open the file just leaves logging at stderr-only."""
+    global _LOG_FH
+    if _LOG_FH is not None:
+        return
+    path = os.environ.get("EPSILONERIDANI_LOG_FILE")
+    try:
+        logdir.mkdir(parents=True, exist_ok=True)
+        if not path:
+            path = str(logdir / f"work-{time.strftime('%Y%m%d-%H%M%S')}.log")
+            os.environ["EPSILONERIDANI_LOG_FILE"] = path  # children inherit and append to the same file
+        _LOG_FH = open(path, "a", buffering=1)  # line-buffered: each log line flushes on its newline
+    except OSError:
+        _LOG_FH = None
+
+
+def one_line(text: str, limit: int = 200) -> str:
+    """`text` collapsed to a single trimmed line, capped at `limit`. A subprocess's stderr is the
+    reason an operator needs, but a status field and a log line are one line each, and a raw multi-line
+    tail turns either into a wall."""
+    flat = " ".join((text or "").split())
+    return flat if len(flat) <= limit else flat[: limit - 1] + "\u2026"
+
+
+def log(msg: str) -> None:
+    line = f"{time.strftime('%F %T')} epsiloneridani: {msg}"
+    print(line, file=sys.stderr, flush=True)
+    if _LOG_FH is not None:
+        try:
+            _LOG_FH.write(_ANSI_RE.sub("", line) + "\n")
+        except (OSError, ValueError):
+            pass
+
+
+_RED, _RESET = "\033[1;31m", "\033[0m"
+
+
+def warn_red(msg: str) -> None:
+    """A bright-red, attention-demanding log line (a PR the automation can't make progress on)."""
+    log(f"{_RED}⚠ {msg}{_RESET}")
+
+
+class Die(Exception):
+    """Fatal error → exit 1."""
+
+
+class NoProgress(Exception):
+    """Round did no productive work → exit EX_NOPROGRESS (75)."""

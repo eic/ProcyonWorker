@@ -1,0 +1,94 @@
+# A disposable Linux host for the Tau Ceti worker. The agent runs in host mode inside this
+# container; it does not use the more restrictive Bubble sandbox.
+FROM node:22-bookworm
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ARG EPSILONERIDANI_LEAN_TOOLCHAIN=leanprover/lean4:v4.32.0
+
+# Runtime tools for epsiloneridani and its agents, plus a native toolchain for Lean builds. Debian
+# package revisions deliberately track Bookworm's security repository instead of being frozen.
+# hadolint ignore=DL3008
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        build-essential \
+        ca-certificates \
+        curl \
+        git \
+        jq \
+        python3 \
+        python3-requests \
+        ripgrep \
+        xz-utils \
+    && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+        -o /usr/share/keyrings/githubcli-archive-keyring.gpg \
+    && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+        > /etc/apt/sources.list.d/github-cli.list \
+    && apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gh \
+    && rm -rf /var/lib/apt/lists/*
+
+# Lean (elan/lake) and uv/uvx. Both installers select binaries for the build architecture.
+RUN curl -fsSL https://elan.lean-lang.org/elan-init.sh | sh -s -- -y \
+    && /root/.elan/bin/elan toolchain install "$EPSILONERIDANI_LEAN_TOOLCHAIN" \
+    && /root/.elan/bin/elan default "$EPSILONERIDANI_LEAN_TOOLCHAIN" \
+    && curl -LsSf https://astral.sh/uv/install.sh | sh
+
+# Subscription authentication is performed at runtime and persisted by compose.yaml. Pin the
+# clients so rebuilding a deployment uses known client versions; the scheduled image build detects
+# when a pinned client or its service contract stops working. Keep this after Lean so a client-version
+# bump does not invalidate the much larger toolchain layer.
+ARG CLAUDE_CODE_VERSION=2.1.220
+ARG CODEX_VERSION=0.145.0
+RUN npm install -g \
+    "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
+    "@openai/codex@${CODEX_VERSION}"
+
+# Kiro publishes native, architecture-specific bundles rather than an npm package. Pin both
+# supported checksums and select the archive from Debian's build architecture. The arm64 musl
+# bundle avoids the newer glibc required by Kiro's GNU arm64 build.
+ARG KIRO_CLI_VERSION=2.16.1
+ARG KIRO_CLI_SHA256_X64=6aeb89363c2c0b999cd1ad54449d632fa054ecce1dbba5ce175961877b3e0166
+ARG KIRO_CLI_SHA256_ARM64=ad7c7e0c769bf89ae56d424811c83917a1130aa7f6559a133c5cdfc30c2f7c21
+RUN case "$(dpkg --print-architecture)" in \
+        amd64) archive=kirocli-x86_64-linux.tar.xz; sha="$KIRO_CLI_SHA256_X64" ;; \
+        arm64) archive=kirocli-aarch64-linux-musl.tar.xz; sha="$KIRO_CLI_SHA256_ARM64" ;; \
+        *) echo "unsupported Kiro CLI architecture: $(dpkg --print-architecture)" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL "https://prod.download.cli.kiro.dev/stable/${KIRO_CLI_VERSION}/${archive}" \
+        -o /tmp/kiro-cli.tar.xz \
+    && echo "${sha}  /tmp/kiro-cli.tar.xz" | sha256sum -c - \
+    && tar -xJf /tmp/kiro-cli.tar.xz -C /tmp \
+    && install -m 0755 /tmp/kirocli/bin/kiro-cli /usr/local/bin/kiro-cli \
+    && install -m 0755 /tmp/kirocli/bin/kiro-cli-chat /usr/local/bin/kiro-cli-chat \
+    && install -m 0755 /tmp/kirocli/bin/kiro-cli-term /usr/local/bin/kiro-cli-term \
+    && rm -rf /tmp/kirocli /tmp/kiro-cli.tar.xz
+
+ENV PATH="/root/.elan/bin:/root/.local/bin:${PATH}" \
+    ELAN_HOME=/root/.elan \
+    UV_CACHE_DIR=/root/.cache/uv \
+    DISABLE_AUTOUPDATER=1 \
+    IS_SANDBOX=1 \
+    PYTHONUNBUFFERED=1
+
+# Keep the toolchain layers reusable while making every image contain the exact checked-out
+# worker revision under test (including pull-request changes).
+WORKDIR /opt/epsiloneridani
+COPY epsiloneridani pyproject.toml ./
+COPY prompts ./prompts
+COPY scripts ./scripts
+COPY epsiloneridani_worker ./epsiloneridani_worker
+
+# The refresher is a symlink, not a copy: it imports the rotation core from epsiloneridani_worker, and
+# resolving its own path back to /opt/epsiloneridani is how it finds the package in an image that runs the
+# worker from a checkout rather than an installed wheel.
+RUN ln -s /opt/epsiloneridani/scripts/oauth_refresh_loop.py /usr/local/bin/epsiloneridani-oauth-refresh \
+    && install -m 0755 scripts/docker-entrypoint /usr/local/bin/epsiloneridani-entrypoint \
+    && chmod 0755 epsiloneridani scripts/oauth_refresh_loop.py scripts/claim.sh scripts/gh-safe-pr-create scripts/git-safe-push \
+    && ./epsiloneridani --help >/dev/null \
+    && git config --system user.name "EpsilonEridani Worker" \
+    && git config --system user.email "epsiloneridani-worker@users.noreply.github.com" \
+    && git config --system credential.https://github.com.helper "" \
+    && git config --system --add credential.https://github.com.helper "!gh auth git-credential"
+
+ENTRYPOINT ["/usr/local/bin/epsiloneridani-entrypoint"]
+CMD ["./epsiloneridani", "work", "--loop"]

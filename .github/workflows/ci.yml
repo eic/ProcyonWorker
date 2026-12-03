@@ -1,0 +1,189 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Rebuild against moving base images and agent/install endpoints even when this repo is quiet.
+    - cron: "17 4 * * 1"
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      # The worker is stdlib-only (bar the TUI's rich/textual), so test on one interpreter — the
+      # latest uv ships — rather than a per-version matrix. requires-python >=3.11 is a declaration.
+      UV_PYTHON: "3.14"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          enable-cache: true
+          cache-suffix: test
+      - name: Run the test suite
+        run: ./tests/run-all
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          enable-cache: true
+          cache-suffix: lint
+      # Pin ruff so a new release's rules/formatter can't turn CI red without a code change here.
+      - name: ruff check
+        run: uvx ruff@0.15.18 check .
+      - name: ruff format --check
+        run: uvx ruff@0.15.18 format --check .
+      - name: Install ShellCheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
+      # --severity=warning: skip the info/style notes on the deliberate `A && B || C` test idiom
+      # (where B, an echo, always succeeds), while still failing on real warnings and errors.
+      - name: ShellCheck
+        run: shellcheck --severity=warning scripts/claim.sh scripts/git-safe-push scripts/gh-safe-pr-create scripts/review-local scripts/docker-entrypoint tests/*.sh tests/run-all
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          enable-cache: true
+          cache-suffix: build
+      - name: Build the wheel
+        run: uv build
+      # uv build proves the artifact builds; this proves the force-include mapping (prompts/ and
+      # scripts/ into the epsiloneridani_worker package) works once installed, and that the console script
+      # runs. Run the import check from /tmp with -P so the source-tree epsiloneridani_worker/ on the
+      # checkout root can't shadow the installed package (whose prompts/scripts sit beside it).
+      - name: Install smoke test
+        run: |
+          uv venv /tmp/smoke
+          uv pip install --python /tmp/smoke/bin/python dist/*.whl
+          /tmp/smoke/bin/epsiloneridani --help
+          cd /tmp && /tmp/smoke/bin/python -P - <<'PY'
+          import pathlib
+          import epsiloneridani_worker.__main__ as m
+          base = pathlib.Path(m.__file__).parent
+          assert (base / "prompts").is_dir(), "prompts/ missing from the installed wheel"
+          assert (base / "scripts").is_dir(), "scripts/ missing from the installed wheel"
+          print("bundled prompts/ and scripts/ present")
+          PY
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Validate the Compose model
+        run: docker compose config --quiet
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the worker image from this revision
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: |
+            epsiloneridani-worker:ci
+            epsiloneridani-worker:local
+          pull: true
+          no-cache: ${{ github.event_name == 'schedule' }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=min
+      - name: Smoke-test the image and Compose service
+        run: |
+          docker compose run --rm --no-deps \
+            -e HOME=/tmp/isolated-home \
+            epsiloneridani bash -euo pipefail -c '
+            mkdir -p "$HOME"
+            for tool in gh git uvx jq lake codex claude epsiloneridani-oauth-refresh; do
+              command -v "$tool" >/dev/null
+            done
+            lake --version
+            ./epsiloneridani --help >/dev/null
+            claude auth login --help >/dev/null
+            codex login --help 2>&1 | grep -F -- --device-auth >/dev/null
+            doctor_output="$(./epsiloneridani doctor || true)"
+            printf "%s\n" "$doctor_output"
+            printf "%s\n" "$doctor_output" | grep -F "[ok     ] lake"
+            git init -q /tmp/git-smoke
+            git -C /tmp/git-smoke commit --allow-empty -m smoke >/dev/null
+            test "$(git -C /tmp/git-smoke log -1 --format=%ae)" = "epsiloneridani-worker@users.noreply.github.com"
+            set +e
+            claude_output="$(timeout 15 claude -p "Reply with ok" --model opus --dangerously-skip-permissions 2>&1)"
+            set -e
+            ! printf "%s\n" "$claude_output" | grep -F "cannot be used with root/sudo privileges"
+          '
+      - name: Smoke-test configurable worker options
+        run: |
+          EPSILONERIDANI_WORKER_ARGS=--help docker compose run --rm --no-deps epsiloneridani 2>&1 |
+            grep -F "usage: epsiloneridani work"
+          test ! -e .env
+          trap 'rm -f .env' EXIT
+          printf '%s\n' 'EPSILONERIDANI_WORKER_ARGS=--help' >.env
+          docker compose config --format json | python3 -c \
+            'import json, sys; assert json.load(sys.stdin)["services"]["epsiloneridani"]["environment"]["EPSILONERIDANI_WORKER_ARGS"] == "--help"'
+      # Exercise the actual tini -> uv -> Python process tree used by Compose. The
+      # unit test invokes Python directly and cannot prove that SIGTERM crosses uv.
+      - name: Graceful stop reaches the worker loop
+        run: |
+          docker compose up -d epsiloneridani
+          for attempt in $(seq 1 30); do
+            docker compose logs --no-color epsiloneridani | grep -F "loop start:" && break
+            test "$attempt" -lt 30
+            sleep 1
+          done
+          docker compose stop -t 60 epsiloneridani
+          worker_log="$(docker compose logs --no-color epsiloneridani)"
+          printf "%s\n" "$worker_log"
+          printf "%s\n" "$worker_log" | grep -F "loop terminated — stopping"
+          container_id="$(docker compose ps -aq epsiloneridani)"
+          test "$(docker inspect --format '{{.State.ExitCode}}' "$container_id")" = 143
+      - name: Smoke-test both credential refresher services
+        run: |
+          for provider in claude codex; do
+            log="$(mktemp)"
+            docker run --rm --entrypoint /usr/local/bin/epsiloneridani-oauth-refresh \
+              -e EPSILONERIDANI_REFRESH_ONCE=1 \
+              epsiloneridani-worker:ci "$provider" >"$log" 2>&1
+            grep -F "$provider-refresh: waiting for" "$log"
+          done
+      - name: Probe the live OAuth contracts
+        if: github.event_name == 'schedule'
+        run: |
+          docker run --rm -i --entrypoint python3 epsiloneridani-worker:ci <<'PY'
+          import requests
+
+          probes = [
+              (
+                  "claude",
+                  "https://platform.claude.com/v1/oauth/token",
+                  {
+                      "grant_type": "refresh_token",
+                      "refresh_token": "invalid-ci-probe",
+                      "client_id": "9d1c250a-e61b-44d9-88ed-5944d1962f5e",
+                      "scope": "user:profile user:inference user:sessions:claude_code user:mcp_servers",
+                  },
+              ),
+              (
+                  "codex",
+                  "https://auth.openai.com/oauth/token",
+                  {
+                      "grant_type": "refresh_token",
+                      "refresh_token": "invalid-ci-probe",
+                      "client_id": "app_EMoamEEZ73f0CkXaXp7hrann",
+                  },
+              ),
+          ]
+          for name, url, payload in probes:
+              response = requests.post(url, json=payload, timeout=30)
+              assert 400 <= response.status_code < 500, (name, response.status_code)
+              assert isinstance(response.json(), dict), name
+              print(f"{name}: reachable OAuth endpoint rejected the invalid probe as expected")
+          PY

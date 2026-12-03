@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# gh-safe-pr-create — the ONLY sanctioned way to open a Tau Ceti PR (authoring path).
+#
+# Verifies the author target claim is still held (fail closed if another agent took the target), then
+# runs `gh pr create` with the given args. The branch must already have been pushed via git-safe-push
+# (which create-only-pushes it, so two agents can't both create the same branch). It also checks the
+# PR body carries the machine-readable target marker the dup-sweeper relies on (coordination contract §4).
+#
+# Inputs:
+#   EPSILONERIDANI_AUTHOR_CLAIM_KEY   the author/<area>/<target-id> claim acquired in shell before the agent ran
+#   EPSILONERIDANI_TARGET_MARKER      the exact <!--epsiloneridani-target:v1 {...}--> string the PR body must contain
+#   EPSILONERIDANI_CLAIM_SH           path to claim.sh (default: alongside this script)
+# All `gh pr create` flags pass through unchanged.
+set -uo pipefail
+
+CLAIM_KEY="${EPSILONERIDANI_AUTHOR_CLAIM_KEY:-}"
+MARKER="${EPSILONERIDANI_TARGET_MARKER:-}"
+REQUIRE_MARKER="${EPSILONERIDANI_REQUIRE_TARGET_MARKER:-}"   # 1 ⇒ body must carry SOME <!--epsiloneridani-target--> marker
+CLAIM_SH="${EPSILONERIDANI_CLAIM_SH:-$(cd "$(dirname "$0")" && pwd)/claim.sh}"
+
+die() { echo "gh-safe-pr-create: $*" >&2; exit 1; }
+
+# extract the PR body from the passed `gh pr create` flags (--body/-b <s>, --body-file/-F <f>).
+pr_body_from_args() {
+    local b="" prev=""
+    for a in "$@"; do
+        case "$prev" in
+            --body|-b) b="$a";;
+            --body-file|-F) [[ -f "$a" ]] && b="$(cat "$a")";;
+        esac
+        prev="$a"
+    done
+    printf '%s' "$b"
+}
+
+# 1) Author claim must still be ours (else another agent is authoring this target — abandon).
+if [[ -n "$CLAIM_KEY" && -x "$CLAIM_SH" ]]; then
+    "$CLAIM_SH" holds "$CLAIM_KEY"; rc=$?
+    [[ $rc -eq 2 ]] && die "cannot check author lease '$CLAIM_KEY' (claim.sh error above) — do NOT create the PR"
+    [[ $rc -eq 0 ]] \
+        || die "author lease '$CLAIM_KEY' lost (another agent took the target) — do NOT create the PR"
+fi
+
+# 2) The PR body must carry the target marker so the conservative dup-sweeper can match it.
+#    Either an EXACT marker is mandated (EPSILONERIDANI_TARGET_MARKER, when the shell pre-picked the target),
+#    or just SOME well-formed marker is required (EPSILONERIDANI_REQUIRE_TARGET_MARKER, agent-picked target).
+if [[ -n "$MARKER" ]]; then
+    body="$(pr_body_from_args "$@")"
+    [[ "$body" == *"$MARKER"* ]] \
+        || die "PR body is missing the required target marker:
+  $MARKER
+Add it to the PR body (it lets other agents and the dup-sweeper recognize this target)."
+elif [[ "$REQUIRE_MARKER" == "1" ]]; then
+    body="$(pr_body_from_args "$@")"
+    grep -qE '<!--epsiloneridani-target:v1 \{[^}]*"id"[[:space:]]*:[[:space:]]*"[^"]+"[^}]*\}-->' <<<"$body" \
+        || die "PR body is missing a target marker. Add a line like:
+  <!--epsiloneridani-target:v1 {\"focus\":\"<area>\",\"id\":\"<slug>\"}-->
+It lets other agents and the dup-sweeper recognize which roadmap target this PR authors."
+fi
+
+echo "gh-safe-pr-create: gh pr create $*" >&2
+exec gh pr create "$@"
