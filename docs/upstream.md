@@ -167,8 +167,16 @@ repository, as that repository's `analyses/README.md` defines, and to put one
 `<!--procyon-stack-gap:v1 {"id":"<gap-id>"}-->` line per declared gap in the PR body.
 `gh-safe-pr-create` refuses a malformed marker and requires none; `tests/pr_create_guard.py` holds
 that. The worker does nothing else with gaps: it never files a request, never edits the plans
-repository's `StackRequests/`, and has no stage that removes a stand-in. A delivered capability
-reaches an analysis through a plan amendment and the `bump` stage, like any other plan change.
+repository's `StackRequests/`, and has no stage of its own that removes a stand-in.
+
+A delivered capability reaches an analysis in stages (released, in a container, in a campaign),
+each adopted by a human amending the plan's `stack` block and then by the `bump` stage, like any
+other plan change. The authoring and bump prompts tell the agent to take the capability from the
+source the plan names at the pin, to emit the plan's equivalence quantities while it runs a
+cross-check, and to delete the stand-in in the bump that reaches a plan which no longer runs it;
+the code repository's layout check fails until that is done. Noticing that a stage has become
+available is not the worker's job either: the code repository's weekly `stack` workflow does
+that, and reports to humans.
 
 ## The environment a round runs in
 
