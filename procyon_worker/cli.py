@@ -139,7 +139,6 @@ environment (flags win; full reference linked below):
   PROCYON_AUTO_REFRESH=1 same as --auto-refresh (renew an expired Claude token; see --auto-refresh)
   PROCYON_CLAUDE_NO_WEEKLY_CAP=1 same as --claude-no-weekly-cap (this account has no weekly cap)
   PROCYON_CLAUDE_WEEKLY_SCOPE  pace the weekly on this model-scoped cap (e.g. Fable), not the overall
-  PROCYON_NO_UPDATE_CHECK=1 never check PyPI for a newer release (workers status, the dashboard)
   PROCYON_ACCOUNT        default for --account (require a specific Codex account)
   CLAUDE_CONFIG_DIR      Claude config/credential source (Bubble uses a private macOS handoff)
                          (account switching, where the creds live in a file)
@@ -255,8 +254,8 @@ def add_work_flags(p: argparse.ArgumentParser) -> None:
         dest="analysis_only",
         default=None,
         metavar="AREA",
-        help="for analysis rounds, the single analysis area to steer toward: a subdirectory of "
-        "the ProcyonAnalyses repo. List them by opening the dashboard (bare `procyon`) and "
+        help="for analysis rounds, the single plan area to steer toward: a directory under "
+        "`ProcyonAnalyses/` in the plans repository. List them by opening the dashboard (bare `procyon`) and "
         "expanding the analysis row, or browse github.com/eic/ProcyonAnalyses. "
         "Empty string = all areas; omit entirely (and leave $PROCYON_ANALYSIS_ONLY "
         "unset) to pick a fresh random area each round. Overrides "
@@ -268,17 +267,17 @@ def add_work_flags(p: argparse.ArgumentParser) -> None:
         metavar="PATH_OR_URL",
         help="supplementary source material from a local Git repository directory or Git repository URL "
         "(checked-out/default HEAD) for a new analysis PR. Requires the analysis phase to be enabled and "
-        "one specific --analysis-only area; the source is mounted read-only in bubble mode and treated "
-        "as non-definitive reference material",
+        "one specific --analysis-only area; the source is reference material only, and the plan still "
+        "decides every value",
     )
     p.add_argument(
         "--analysis-skip",
         dest="analysis_skip",
         default=None,
         metavar="AREA[,AREA...]",
-        help="for analysis rounds, a comma-separated list of analysis areas to exclude from "
-        "selection (so concurrent workers can divide the analysis) — e.g. "
-        "--analysis-skip OneParameterSemigroups. Excludes them from the auto-random pick and the "
+        help="for analysis rounds, a comma-separated list of plan areas to exclude from "
+        "selection (so concurrent workers can divide the areas between them) — e.g. "
+        "--analysis-skip SemiInclusive. Excludes them from the auto-random pick and the "
         "all-areas case; --analysis-only takes precedence if it names a skipped area. Overrides "
         "$PROCYON_ANALYSIS_SKIP for this run",
     )
@@ -297,7 +296,7 @@ def add_work_flags(p: argparse.ArgumentParser) -> None:
         dest="respect_claims",
         action="store_false",
         default=None,
-        help="opt OUT of avoiding analysis targets other contributors have claimed on the "
+        help="opt OUT of avoiding plan targets other contributors have claimed on the "
         "intentions board (claim-respect is on by default). Sets $PROCYON_RESPECT_CLAIMS=false",
     )
     p.add_argument(
@@ -521,7 +520,7 @@ def resolve_agent(args) -> str:
 def resolve_source(args, only: list[str]) -> str | None:
     """Validate and resolve --source after CLI analysis overrides have reached the environment.
 
-    A source is meaningful only when this invocation may author a analysis PR and the target is pinned
+    A source is meaningful only when this invocation may author an analysis PR and the target is pinned
     to one concrete analysis area. Other phases may remain enabled: they simply ignore the source.
     Resolving it here also gives loop children a stable absolute path even if their cwd differs.
     """
@@ -564,8 +563,7 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description="Do one unit of work and exit, or pass --loop to run the driver. A round picks the\n"
         "first applicable job from the cascade (or from --only), paces subscription agents\n"
-        "against your quota, and runs eligible code and review agents on the host or in Bubble.\n"
-        "Progress-report rounds always run on the host.",
+        "against your quota, and runs the code or review agent on the host.",
         epilog=WORK_EPILOG,
     )
     add_work_flags(w)
@@ -596,7 +594,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     u.add_argument("--timeout", type=float, default=30.0, help="per-provider query timeout in seconds")
 
-    sub.add_parser("doctor", help="check the environment (tools, bubble, quota creds)")
+    sub.add_parser("doctor", help="check the environment (tools, container runtime, quota creds)")
 
     add_workers_parser(sub)
 

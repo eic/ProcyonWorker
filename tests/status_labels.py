@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import procyon_worker as tc
 from procyon_worker.survey import Survey, bucket_status_labels
 
-ME = "kim-em"
+ME = "octocat"
 PEER = "someone-else"
 
 

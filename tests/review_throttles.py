@@ -60,7 +60,7 @@ def survey_with(prs, *, minutes_ago):
                 head_repo="Procyon",
                 is_draft=False,
                 mergeable="MERGEABLE",
-                author="kim-em",
+                author="octocat",
                 build_success=True,
                 build_failed=False,
                 build_status_at=None if ago is None else int(NOW - ago * 60),

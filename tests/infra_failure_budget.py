@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A provider outage must not spend a PR's fix budget.
 
-eic/Procyon#1434 was retired as "fix attempts are spent (3/3) — needs a human" after three
+Upstream, pull request #1434 was retired as "fix attempts are spent (3/3) — needs a human" after three
 consecutive fix rounds died to `API Error: 529 Overloaded`. The agent never attempted the fix once, so
 all three attempts were charged for a failure that had nothing to do with that PR. Rounds 55, 56 and 58
 of one day's log, one PR, permanently flagged for a human because the provider was busy.
@@ -47,7 +47,7 @@ cases = [
     ("404 stays charged", "API Error: 404 model not found", None),
     ("transport reset", "Error: read ECONNRESET", "could not reach the provider"),
     ("socket hang up", "request failed: socket hang up", "could not reach the provider"),
-    ("ordinary failure", "error: build failed, 3 errors in Foo.lean", None),
+    ("ordinary failure", "error: build failed, 3 errors in foo.py", None),
     ("empty log", "", None),
     # A parsed non-transient status wins over any transport word later in the same tail: a 401 that
     # happens to mention a socket is still a 401.
@@ -64,12 +64,12 @@ cases = [
         "agent worked, then failed",
         "\n".join(
             [
-                "fetching mathlib cache",
+                "pulling the container image",
                 "warning: transient failure: API Error: 503, retrying",
-                "cache ok",
-                "building Procyon.Analysis",
-                "error: Procyon/Foo.lean:12:0: unknown identifier",
-                "build failed with 1 error",
+                "image ok",
+                "running the ci target",
+                "error: analyses/Inclusive/Foo/scripts/foo.py:12: NameError",
+                "run failed with 1 error",
                 "agent: giving up",
             ]
         ),

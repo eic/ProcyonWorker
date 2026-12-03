@@ -25,9 +25,11 @@ CLAIMS = "eic/procyon-claims"
 MAX_FIX_ATTEMPTS = 3  # per-head: stop re-running the fixer on a commit it can't change (a stuck
 
 # head never advances a review round, so CI's round cap can't catch it).
-# The review-ROUND budget lives in CI now (Procyon housekeeping closes a PR reviewed to its cap while
-# still blocking). The worker no longer caps its own review rounds — it keeps reviewing on every new
-# head until the PR merges or CI closes it — so every PR reaches a terminal state.
+# The worker does not cap its own review rounds: it keeps reviewing on every new head. Upstream, the
+# review-ROUND budget lives in CI, where housekeeping closes a PR reviewed to its cap while still
+# blocking, so every PR reaches a terminal state. Procyon has no such housekeeping: a PR that never
+# converges is bounded only by the per-head budgets here and the engine's daily cap below, until a
+# human closes it.
 MAX_INFRA_REFUNDS = 20  # per-head: how many times a provider outage may hand an attempt back before
 # the budget starts charging anyway. Not a cost control — the escalating loop back-off already caps
 # retries at ~4/hour — but a stop on MISCLASSIFICATION: if some persistent, PR-specific failure ever

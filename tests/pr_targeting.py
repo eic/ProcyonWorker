@@ -254,7 +254,7 @@ def pr_info(number, *, draft=False, green_since=None):
         head_repo="Procyon",
         is_draft=draft,
         mergeable="MERGEABLE",
-        author="kim-em",
+        author="octocat",
         build_success=True,
         build_failed=False,
         build_status_at=green_since,

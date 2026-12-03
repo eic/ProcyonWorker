@@ -908,7 +908,7 @@ def do_review(w: Worker, sv: Survey, c: Candidate, opts: RoundOpts, bubble: bool
         log(f"  review #{pr}: author contest on {c.contest} @ {head[:12]}, reviewers={reviewers}")
     else:
         nrnd = w.rs.review_rounds(pr, w.counters)
-        log(f"  review round {nrnd + 1} @ {head[:12]}, reviewers={reviewers} (CI retires at the cap)")
+        log(f"  review round {nrnd + 1} @ {head[:12]}, reviewers={reviewers}")
     started = time.time()
     try:
         if bubble:
@@ -976,7 +976,7 @@ def do_review(w: Worker, sv: Survey, c: Candidate, opts: RoundOpts, bubble: bool
             w.rs.bust(pr)
         elif rc == REVIEW_PROVIDER_DOWN_EXIT:
             # The engine stopped because the reviewer's provider is unusable — a revoked credential or
-            # an exhausted subscription window — and it deliberately posted nothing (ProcyonReview#117).
+            # an exhausted subscription window — and it deliberately posted nothing (the upstream engine's #117).
             # That is MACHINE-WIDE in the same sense as an archive service outage: the next
             # PR the loop picks would abort identically, so charging it to whichever PR happened to be
             # this round's candidate is charging a PR for someone else's outage. Three of them strand
@@ -1033,7 +1033,7 @@ def _refund_infra_failure(w, c, label: str, charged: tuple[str, ...]) -> None:
 
     The budgets exist to stop re-running an agent on work it cannot change. A 529 is not that: the
     agent never ran. Charging it anyway retires PRs for reasons that have nothing to do with them —
-    eic/Procyon#1434 was flagged "needs a human" after three consecutive fix rounds died
+    upstream, pull request #1434 was flagged "needs a human" after three consecutive fix rounds died
     to `API Error: 529 Overloaded`, having never attempted the fix once. This is the same rule the
     host-agent-binary preflight above already applies: a failure every PR would have hit is charged
     to none of them.
@@ -1233,9 +1233,9 @@ def do_bump_open(w, sv, c, opts, bubble) -> int | None:
     return rc
 
 
-# The rubric text an author is judged against, concatenated into one file. Eleven separate reads is a
-# turn of orientation the round pays every time, and it is the step the measurements show being
-# skipped: of 230 rounds that opened a PR, codex named a rubric file in 90% and claude in 4%. The
+# The rubric text an author is judged against, concatenated into one file. A read per rubric is a
+# turn of orientation the round pays every time, and it is the step upstream's measurements show
+# being skipped: of 230 rounds that opened a PR there, codex named a rubric file in 90% and claude in 4%. The
 # reference documents under rubrics/references/ are deliberately left out — the engine splices those
 # into a single rubric's prompt, and the largest is bigger than every rubric combined.
 RUBRIC_BUNDLE = "rubrics.md"

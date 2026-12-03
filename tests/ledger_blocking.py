@@ -2,7 +2,7 @@
 """ledger_blocking must key on the durable per-rubric `states`, not just the latest round's `runs`.
 
 A reply/partial round re-runs only some rubrics, so `runs` can show an approve while another rubric is
-still blocking in `states` (the #229 stranding bug). The fix stage's eligibility reads this, and it
+still blocking in `states` (upstream's #229 stranding bug). The fix stage's eligibility reads this, and it
 must agree with CI's close (which also reads `states`). Dependency-free.
 """
 

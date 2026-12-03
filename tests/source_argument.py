@@ -95,7 +95,7 @@ try:
     check("file Git URL is accepted", tc.is_git_url(f"file://{source}"))
     check("scp-style Git URL is accepted", tc.is_git_url("git@example.com:owner/repo.git"))
     check("malformed URL is rejected without raising", not tc.is_git_url("http://[oops"))
-    local_file = tmp / "one-file.lean"
+    local_file = tmp / "one-file.py"
     local_file.write_text("example")
     rejects(
         "local file is rejected (source paths are directories)",

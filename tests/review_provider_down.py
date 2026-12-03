@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A reviewer-provider outage backs the loop off; it is not charged to whichever PR was next.
 
-ProcyonReview#117 gave the engine a distinct exit status for "I stopped because the provider is
+Upstream's #117 gave the review engine a distinct exit status for "I stopped because the provider is
 unusable, and I posted nothing": a revoked credential, or an exhausted subscription window. Before
 that the engine exited 0 having posted a scoreboard of `error` rows, so do_review took the success
 path. With a real non-zero status it would otherwise fall into the ordinary failure branch and

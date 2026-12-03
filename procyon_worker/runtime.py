@@ -120,13 +120,16 @@ def doctor_rows(env: Mapping[str, str] | None = None, which: Which = shutil.whic
                         "rounds that write code are refused",
                     )
                 )
+    # Reported to matter only under Apptainer, which converts the analysis image on first use; the
+    # figures are the code repository's own measurement of one image, not a limit checked here.
+    sif = "; with Apptainer the first run builds an image file of about 14 GB there, in about 12 minutes"
     cachedir = (env.get(APPTAINER_CACHEDIR_ENV) or "").strip()
     if cachedir:
         ok = os.path.isdir(cachedir)
-        note = f"{cachedir} (exported to the agent as APPTAINER_CACHEDIR)" + ("" if ok else " — not a directory")
+        note = f"{cachedir} (exported to the agent as APPTAINER_CACHEDIR)" + (sif if ok else " — not a directory")
         rows.append(("image cache", ok, note))
     else:
-        rows.append(("image cache", True, f"Apptainer's own default (${APPTAINER_CACHEDIR_ENV} unset)"))
+        rows.append(("image cache", True, f"Apptainer's own default (${APPTAINER_CACHEDIR_ENV} unset)" + sif))
     sbatch = which("sbatch") is not None
     rows.append(
         (

@@ -1,12 +1,24 @@
 # Procyon Worker
 
-`procyon` keeps the [Procyon](https://github.com/eic/Procyon) Lean
-library moving, using a "bring your own agent" approach. Run it with no command
-and you get a dashboard of the work the queue needs right now: PRs to review,
-fixes a review asked for, a Mathlib bump that needs adapting, analysis targets.
-From there you launch whatever you want. Pin a worker to one kind of work with
-`--only` (a reviewer, a fixer, an author), or hand the whole thing to `--loop`
-and let it pick the most useful job each round until you stop it.
+`procyon` is the worker for [Procyon](https://github.com/eic/Procyon), the
+repository in which AI agents implement the analysis plans of
+[ProcyonAnalyses](https://github.com/eic/ProcyonAnalyses) as Snakemake workflows
+that run in a pinned container. It uses a "bring your own agent" approach. Run it
+with no command and you get a dashboard of the work the queue needs right now:
+pull requests to review, fixes a review asked for, a `plans.lock` that is behind,
+plan targets nobody has implemented. From there you launch whatever you want. Pin
+a worker to one kind of work with `--only` (a reviewer, a fixer, an author), or
+hand the whole thing to `--loop` and let it pick the most useful job each round
+until you stop it.
+
+> **Status.** This is a fork of
+> [EpsilonEridaniWorker](https://github.com/eic/EpsilonEridaniWorker), adapted to
+> Procyon; [docs/upstream.md](docs/upstream.md) says what is the same and what
+> differs. **It has not yet run a real round against `eic/Procyon`.** Its test
+> suite passes and its commands start, but no agent launched by it has opened,
+> fixed or reviewed a pull request there, and its queries have not been run
+> against that repository's live queue. Expect to find faults on the first rounds,
+> and watch them.
 
 It runs as your authenticated `gh` account: you set up `gh auth`, the worker acts
 as that account, and it treats that account's own PRs as the ones it tends. The
@@ -18,15 +30,18 @@ canonical repo. (A fine-grained token scoped only to the canonical repo is not
 enough.) Set `PROCYON_FORK=<owner>/<repo>` to use an existing fork instead.
 
 Run as many workers as you like: they take a lease on each job so two of them
-never write the same report or fix the same PR, and that needs no setup and no
-write access either. Your fleet coordinates through your fork from the start,
-and joins the shared namespace every operator uses once you have had a PR
-merged. See [the claim namespace](docs/reference.md#the-claim-namespace).
+never fix the same PR or open the same bump, and that needs no setup and no
+write access either. The leases live in your fork, so they coordinate your own
+workers. Two operators' fleets do not see each other's leases: Procyon has no
+shared claims repository yet. See
+[the claim namespace](docs/reference.md#the-claim-namespace).
+
+Nothing here merges a pull request. Procyon has no auto-merge; a human merges.
 
 ## Quickstart
 
-You need `gh`, `git`, `uv`, and `jq`. Log `gh` in as the account the worker should
-act as, and log in to each subscription agent you want to use:
+You need `gh`, `git`, `uv`, and `jq`. Log `gh` in as the account the worker
+should act as, and log in to each subscription agent you want to use:
 
 ```bash
 gh auth login
@@ -35,10 +50,13 @@ claude auth login      # for --agent claude, or auto
 kiro-cli login         # for explicit --agent kiro
 ```
 
-Code-writing phases on the host also need an `elan`/`lake` toolchain. The
-OpenRouter agents need an exported `OPENROUTER_API_KEY` instead, plus the `pi`
-runner for host rounds; Bubble includes `pi`. The `--bubble` sandbox has
-additional requirements; see [the sandbox notes](docs/sandbox.md).
+A round that writes code runs the analysis in the container its plan pins, so
+the host also needs a container runtime: `apptainer`, `docker` or `podman`. The
+worker uses the first of those on `PATH`, or the one `PROCYON_CONTAINER_RUNTIME`
+names, and refuses a code-writing round when there is none. See
+[where analyses run](docs/reference.md#where-analyses-run) for that and for the
+Apptainer cache and Slurm settings. The OpenRouter agents need an exported
+`OPENROUTER_API_KEY` instead of a login, plus the `pi` runner.
 
 Install it as a tool, no clone needed:
 
@@ -71,17 +89,18 @@ keypresses, no Enter:
 | `↑` / `↓` (or `k` / `j`) | move the cursor between kinds |
 | `→` / `←` | expand / collapse the selected kind — list its PRs with titles (or, on `analysis`, the areas) |
 | `Enter` | run one round of the selected kind |
-| `1`–`7` | run one round of that numbered kind directly |
+| `1`–`6` | run one round of that numbered kind directly |
 | `l` / `L` | add a persistent worker for the auto cascade / selected kind |
-| `o` / `x` | pick the single analysis area (`--analysis-only`) / edit the skipped areas (`--analysis-skip`) |
-| `m` / `s` | cycle the agent / toggle the sandbox (host ↔ bubble) |
+| `o` / `x` | pick the single plan area (`--analysis-only`) / edit the skipped areas (`--analysis-skip`) |
+| `m` | cycle the agent |
+| `s` | the sandbox dial: fixed on the host, and says why (see [the sandbox notes](docs/sandbox.md)) |
 | `w` | switch between available Work and desired/actual Workers |
 | `r` / `c` / `q` | refresh / copy the launch command to the clipboard / quit |
 
 In the Workers view, arrows select a worker, Space persists enabled/disabled
 desired state, Ctrl-R restarts it, and Enter follows its current logfile.
 
-Your agent, sandbox, and analysis selections persist in `dashboard.json` under
+Your agent and area selections persist in `dashboard.json` under
 the Procyon config directory, so the dashboard reopens where you left it. They
 are dashboard-only: a bare `procyon work` never reads them, and an explicit
 `PROCYON_ANALYSIS_ONLY` or `PROCYON_ANALYSIS_SKIP` in the environment still wins.
@@ -95,16 +114,20 @@ A round does exactly one unit of work: the first of these that applies.
 
 | Step | What it does |
 |------|--------------|
-| **Rebase** | Reconcile one of our conflicting PRs, or a fork update requested by the merge sweep for the current head. Both use the existing per-PR rebase-attempt cap; `keep` pauses recovery. |
-| **Bump** | Adapt a red `bump-mathlib/` PR (the review bot opens those to move the Mathlib dependency forward) so `Procyon/` builds against the new Mathlib. The worker never opens a bump itself. |
-| **Lint repair** | Fix `Procyon/` on a red `lint-repair/` PR. PR builds lint only the modules a change touches, so Procyon's daily full lint opens one of these when main carries environment-lint violations elsewhere (for example, a new simp lemma that takes an older one out of simp normal form). The worker never opens one itself. |
-| **Progress** | When the global eight-hour cadence is due, update one analysis's generated `STATUS.md` and `PROGRESS.md` through ProcyonProgress. |
-| **Fix CI** | Repair one of our PRs whose `build` check is red. It cannot be reviewed until it builds, so this comes before Fix. |
+| **Rebase** | Reconcile one of our PRs that conflicts with `main`. Limited by a per-PR attempt cap; a `keep`, `hold`, `wip`, `human` or `do-not-close` label pauses it. |
+| **Bump** | Keep `plans.lock` current. Repair our red `bump-plans/` PR; or, when the pin on `main` is behind `main` of the plans repository and no bump PR is open, open one that moves the pin and brings every analysis whose plan changed into line with it. |
+| **Fix CI** | Repair one of our PRs whose `build`, `analyses` or `reproduce` check is red. It cannot be reviewed until those pass, so this comes before Fix. |
 | **Fix** | Address the review findings on one of our PRs: fix the code, or contest a wrong finding on its thread. |
-| **Review** | Review an open PR whose head is green but not yet reviewed, with the `procyon-review` engine. Maintenance on our own PRs takes priority so author-action work (`ci-failed` or `awaiting-author`) cannot be starved by unrelated reviews. |
-| **Analysis** | Otherwise, open a new PR advancing a [analysis](https://github.com/eic/ProcyonAnalyses) target. |
+| **Review** | Review an open PR whose head is green but not yet reviewed, with the `procyon-review` engine. Maintenance on our own PRs takes priority, so it cannot be starved by unrelated reviews. |
+| **Analysis** | Otherwise, open a new PR implementing one target of a plan that is `active` at the commit `plans.lock` pins. |
 
-Review selection is cooperative across community workers. The worker named by
+Every code-writing round ends the same way before it pushes: the agent runs
+`python3 scripts/run_analysis.py <Area>/<AnalysisName> --sample ci` in the
+checkout, which runs the analysis in its container and compares the tables with
+the committed `reference/ci/`. The `full` sample, the one that discharges a
+target, is not a stage and no agent runs it.
+
+Review selection is cooperative across workers. The worker named by
 the latest scoreboard gets a 20-minute first-refusal window on that PR's next
 green head or contest reply. After that window, every worker may take it;
 eligible reviews are chosen by an age-weighted lottery, with waiting-time weight
@@ -112,28 +135,26 @@ capped after 24 hours so older work is favored without imposing a rigid queue.
 
 ### Interrupted rounds
 
-A PR round (rebase, bump, lint repair, fix CI, fix) commits and pushes from inside
+A PR round (rebase, bump repair, fix CI, fix) commits and pushes from inside
 the agent. When the agent is cut off first (the 5-hour limit, the round timeout, a
 stopped service), the next round keeps what it left: its commits on top of the PR
 head, plus any uncommitted edits as one WIP commit, go into a git bundle under
 `$PROCYON_SALVAGE_DIR` (default `<install>/state/salvage`). The PR's next
-host round, on any worker of the install, replays them onto the PR head if the PR
+round, on any worker of the install, replays them onto the PR head if the PR
 has not moved since, with the edits back as edits, and tells the agent what it is
 resuming. If the PR moved, the work is set aside in `superseded/` rather than
-replayed. A round that exits 0 is never salvaged, and Bubble rounds are not
-covered. Before this, the next round's checkout reset discarded the work: 30
-commits that never reached GitHub were found in the fleet's reflogs for
-2026-11-08 to 11-16.
+replayed. A round that exits 0 is never salvaged.
 
-Merging green PRs, closing stuck ones, and de-duplicating are the repo's CI, not
-the worker. A GitHub API failure aborts the round rather than reading as "nothing
-to do", so a transient outage never falls through to authoring.
+Merging, closing stuck PRs and de-duplicating are not the worker's job, and in
+Procyon nothing automatic does them either: a human merges. A GitHub API failure
+aborts the round rather than reading as "nothing to do", so a transient outage
+never falls through to authoring.
 
-A review has two outputs with different roles. The head-pinned scoreboard posted
-on the PR is the live verdict that auto-merge reads. Detailed run records are also
-kept in a local outbox for the public ProcyonData analytics/provenance archive;
-failure or lack of permission to publish that archive does not stop the posted
-review from counting.
+A review has one output: the head-pinned scoreboard and the per-rubric threads
+posted on the PR. They are posted under your own `gh` login, because the review
+bot the engine names by default is not an existing GitHub App. The upstream
+worker also published each review's records to a data repository; Procyon has
+none, and nothing is archived.
 
 ## Configure a round
 
@@ -152,29 +173,29 @@ procyon work --loop --only fix,fix-ci # only tend to our own PRs
 procyon work --loop --skip analysis    # everything except authoring new PRs
 ```
 
-Analysis rounds steer toward one area, a subdirectory of the
-[analysis](https://github.com/eic/ProcyonAnalyses):
+Analysis rounds steer toward one area: a directory under `ProcyonAnalyses/` in
+the [plans repository](https://github.com/eic/ProcyonAnalyses), such as
+`Inclusive` or `SemiInclusive`. A plan is `<Area>/<AnalysisName>`.
 
 - `--analysis-only <area>` pins it. An empty value means all areas. With nothing
-  set, each round picks a fresh random area, so an unpinned `--loop` roams the
-  whole analysis over time.
+  set, each round picks a fresh random area, so an unpinned `--loop` roams all
+  of them over time.
 - `--analysis-skip <area>[,<area>...]` excludes areas from both the random pick
   and the all-areas case. `--analysis-only` wins on overlap.
-- `--source <path-or-url>` adapts compatible material from an existing repository,
-  and needs the analysis phase enabled plus one pinned area. It is supplementary:
-  the agent prioritizes the analysis as written, then review-quality library code,
-  and only then migration of the source.
+- `--source <path-or-url>` gives the agent an existing repository to read, and
+  needs the analysis phase enabled plus one pinned area. It is reference
+  material: the agent implements the plan as written, every value still comes
+  from the plan, and only then may it adapt compatible code from the source.
 
 ```bash
-procyon work --only analysis --analysis-only Topology --source ../existing-library
+procyon work --only analysis --analysis-only Inclusive --source ../earlier-study
 ```
 
-Analysis workers also avoid finer-grained targets other contributors have claimed
-on the [intentions board](https://github.com/leanprover-community/intentions).
-Adjust with `--analysis-extra-identities` (logins that count as your own side) or
-turn it off with `--ignore-claims`; see [the reference](docs/reference.md).
-Assigned intentions carrying the maintainer-applied `administrative-hold` label are binding for
-every worker, including the assignee's own workers, and cannot be disabled by those options.
+Analysis workers also avoid targets other contributors have announced in an
+Intention issue of the plans repository (an open issue labelled `intention`,
+held by its assignees, or by its author when it has none). Adjust with
+`--analysis-extra-identities` (logins that count as your own side) or turn it
+off with `--ignore-claims`; see [the reference](docs/reference.md).
 
 ### Which PRs: `--pr`
 
@@ -191,10 +212,10 @@ procyon work --pr 412 --dry-run        # what it would do to #412, doing nothing
 `--pr` only ever *removes* work. It cannot make a PR actionable that the round
 had already passed over, so a spent attempt budget, a peer's in-progress review,
 the daily review cap and the branch claims all still hold: "work on these PRs"
-means "of the work you were already willing to do, only this". Progress and
-analysis rounds name no existing PR, so a targeted round drops them rather than
-quietly authoring something unrelated when the named PRs turn out to have
-nothing to do, and it makes no GitHub writes at all about PRs you did not name —
+means "of the work you were already willing to do, only this". An analysis
+round, and the opening of a bump PR, name no existing PR, so a targeted round
+drops them rather than quietly authoring something unrelated when the named PRs
+turn out to have nothing to do, and it makes no GitHub writes at all about PRs you did not name —
 not even the tracking issue an untargeted round files for a PR whose review
 keeps erroring.
 
@@ -284,21 +305,17 @@ account while your interactive `codex` keeps another, give it a private
 credential directory with `CODEX_HOME`; see
 [the reference](docs/reference.md#codex-accounts).
 
-### Where it runs: the host, or `--bubble`
+### Where it runs: the host
 
-Every round runs its agent directly on the host by default. It's fast, but the
-agent has your full credentials and network, so keep it for trusted or local
-runs.
+Every round runs its agent directly on the host, with your credentials and your
+network. Keep that in mind when a round reads a pull request from an author you
+do not trust: a review round does exactly that.
 
-For code and review phases, `--bubble` runs the selected agent and its checkout
-inside a repo-scoped [bubble](https://github.com/kim-em/bubble) container. The
-agent's git and gh traffic goes through Bubble's proxy, your `gh` token never
-enters the container, only the selected agent credential is seeded, and none of
-your host config crosses the boundary. The outer worker still surveys GitHub and
-coordinates the round from the host. Progress-report rounds are the exception:
-they always run on the host. Bubble needs an
-[Incus](https://linuxcontainers.org/incus/) runtime. See
-[the sandbox notes](docs/sandbox.md) for the exact boundary and requirements.
+The upstream worker can instead run a round inside a
+[bubble](https://github.com/kim-em/bubble) container. That sandbox is built
+around a Lean toolchain image and has not been adapted for Procyon, where the
+round itself has to start a container, so `--bubble` is refused before any work
+starts. See [the sandbox notes](docs/sandbox.md).
 
 The agent's conversation transcript is normalized into readable narration,
 reasoning summaries, tool activity, and results. File edits are listed by path
@@ -315,7 +332,7 @@ describe what you want, and a manager keeps reality matching it. Nothing needs t
 exist first:
 
 ```bash
-procyon workers add                        # an enabled worker1, the whole cascade
+procyon workers add                        # an enabled worker01, the whole cascade
 procyon workers add reviewer --only review # a focused, named worker
 procyon workers                            # desired and actual state
 procyon workers logs --follow reviewer     # its durable console log
@@ -386,12 +403,14 @@ and that bootstrap in detail.
 
 ## Further documentation
 
+- [Relation to EpsilonEridaniWorker](docs/upstream.md): what this fork keeps,
+  what it changes, what is not available yet, and how to port an upstream change.
 - [Persistent workers](docs/workers.md): the `workers.toml` schema, every
   `procyon workers` action, state on disk, and running past logout.
 - [`procyon work` reference](docs/reference.md): every flag and environment
-  variable.
+  variable, the container runtime settings, and the claim namespace.
 - [Quota and pacing](docs/quota.md): credential sources, Claude's two windows,
   and the window bootstrap.
-- [Inside the sandbox](docs/sandbox.md): what `--bubble` enforces, Lake caches,
-  and macOS credential handling.
-- [Docker deployment](docs/docker.md): the unattended Compose deployment.
+- [The sandbox](docs/sandbox.md): why `--bubble` is refused here.
+- [Stuck review diagnostics](docs/stuck-review-diagnostics.md): what a worker
+  reports when a review keeps failing.

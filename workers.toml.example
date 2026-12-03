@@ -16,8 +16,9 @@ ignore_quota = true
 id = "worker3"
 enabled = true
 only = ["analysis", "fix", "fix-ci"]
-analysis_only = "RepresentationTheory"
-source = "https://github.com/FormalFrontier/Etingof-RepresentationTheory-draft1"
+analysis_only = "Inclusive"
+# Existing code the agent may read as reference material; the plan still decides every value.
+source = "https://github.com/example/earlier-inclusive-study"
 
 # An unattended Claude worker on its own login, so renewals by other workers or an interactive
 # `claude` cannot revoke its tokens mid-round. Log it in once: `procyon workers login worker4`.

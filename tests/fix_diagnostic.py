@@ -71,7 +71,7 @@ check(
 )
 
 # --- waiting: blocking without findings — every rubric errored or never ran ---------------------
-# The eic/Procyon#169 shape: one provider outage errored every rubric at this head, three
+# The shape of upstream's pull request #169: one provider outage errored every rubric at this head, three
 # fixer rounds found nothing to fix (no findings exist), and the per-head budget burnt to 3/3.
 check(
     "all rubrics errored at head -> waiting (awaiting re-review), not actionable",

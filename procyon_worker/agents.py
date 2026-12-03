@@ -444,7 +444,7 @@ def fill_prompt(path: Path, **subs) -> str:
     `__SOURCE_GUIDANCE__` names an operator-supplied repository. Substituting sequentially let a
     claim that happened to contain `__BIN__` be rewritten by a later pass, and validating the
     RENDERED text would let a claim containing any `__WORD__` abort the round — turning a mechanism
-    documented as cooperative and fail-open into a way to stop a analysis worker."""
+    documented as cooperative and fail-open into a way to stop an authoring worker."""
     path = Path(path)
     text = path.read_text()
     # An unfilled placeholder ships literal `__BIN__/git-safe-push` to the agent, which is the
@@ -654,14 +654,14 @@ def run_agent_host(cwd: Path, prompt: str, profile: AuthoringProfile | str, logd
 # charged, which is the behaviour that existed before this classifier, so the cost of omitting one is
 # a single attempt rather than a retry loop. 401/403/404 are
 # deliberately absent: a real auth or entitlement failure must stay charged and stay loud, or a
-# misconfigured worker would retry for ever having reviewed nothing (ProcyonReview#105 is exactly
-# that failure, and it burned two PRs' worth of scoreboards before a human noticed).
+# misconfigured worker would retry for ever having reviewed nothing (#105 of the upstream review engine is
+# exactly that failure, and it burned two PRs' worth of scoreboards before a human noticed).
 _TRANSIENT_STATUSES = frozenset({408, 429, 500, 502, 503, 504, 529})
 
 # Claude Code in -p mode reports a provider failure as `API Error: <status> <text>` and, when the
 # call never produced a turn, that single line is the WHOLE log — observed verbatim as
 # "Failed to authenticate. API Error: 401 Invalid authentication credentials". Jeremy Kahn's report
-# (kim-em/ProcyonWorker, the #1434 casualty) shows the same shape carrying 529 Overloaded. The colon
+# (to the upstream worker; its #1434 casualty) shows the same shape carrying 529 Overloaded. The colon
 # is required: both observed samples have it, and making it optional would match prose like
 # "API Error529" or an agent quoting a status number.
 _API_ERROR_RE = re.compile(r"API Error:\s*(\d{3})\b", re.I)
@@ -1829,7 +1829,7 @@ def isolate_home(wid: str) -> Path:
 
     macOS does NOT move $HOME. Both Claude Code and gh keep their credentials in the login Keychain,
     which `security` resolves through $HOME, so repointing it made both unreachable: the pacer found no
-    Claude creds and parked every non-default worker in a 300s sleep for ever (#135, Jeremy Kahn), and
+    Claude creds and parked every non-default worker in a 300s sleep for ever (#135 of the upstream worker, Jeremy Kahn), and
     gh lost its token (Bryan's report) until a $GH_TOKEN seed was bolted on to compensate. Nothing was
     bought in exchange. The Keychain is ONE per-login-user store, so the credential copy never isolated
     Claude on macOS in the first place — which is why mirror_creds() returns early there and the pacer

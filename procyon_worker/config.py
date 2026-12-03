@@ -38,7 +38,7 @@ def analysis_only() -> str | None:
 
 
 def analysis_skip() -> list[str]:
-    """Analysis areas to exclude from selection (so concurrent workers can divide the analysis), read
+    """Analysis areas to exclude from selection (so concurrent workers can divide the areas between them), read
     live from the env each call — the TUI's [x] key and any launched round both see changes (children
     inherit PROCYON_ANALYSIS_SKIP). Comma-separated; whitespace and empty entries are dropped; the
     result is deduped and sorted. Returns [] when unset/blank. Shapes the auto-random pick and the

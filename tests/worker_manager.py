@@ -83,7 +83,7 @@ assert config.is_relative_to(root), f"test configuration escaped its temporary r
 specs = [
     wm.WorkerSpec(id="worker1"),
     wm.WorkerSpec(id="worker2", agent="codex", only=("review",)),
-    wm.WorkerSpec(id="worker3", only=("analysis",), analysis_only="RepresentationTheory"),
+    wm.WorkerSpec(id="worker3", only=("analysis",), analysis_only="Inclusive"),
 ]
 manager = None
 try:
@@ -95,7 +95,7 @@ try:
     with_env = [
         *specs,
         wm.WorkerSpec.from_dict(
-            {"id": "worker4", "agent": "claude", "env": {"LAKE_CACHE_DIR": '/scratch/a b/"c"', "A_1": "x"}}, 3
+            {"id": "worker4", "agent": "claude", "env": {"SNAKEMAKE_OUTPUT_CACHE": '/scratch/a b/"c"', "A_1": "x"}}, 3
         ),
     ]
     wm.save_worker_specs(config, with_env)
@@ -139,7 +139,7 @@ try:
         only=("analysis", "review"),
         ignore_quota=True,
         auto_refresh=True,
-        analysis_only="RepresentationTheory",
+        analysis_only="Inclusive",
         analysis_skip=("Algebra",),
         analysis_extra_identities=("Maintainer",),
         respect_claims=False,
@@ -163,25 +163,25 @@ try:
     # It reaches the worker's process tree (so a build setting can be A/B'd on one worker), survives
     # the encode/decode the manager uses to hand a spec to its runner, and is part of the fingerprint
     # so editing it restarts that worker and nothing else.
-    envd = wm.WorkerSpec.from_dict({"id": "exp", "env": {"LAKE_ARTIFACT_CACHE": "1", "A": "b"}}, 0)
-    assert envd.env == (("A", "b"), ("LAKE_ARTIFACT_CACHE", "1")), "normalized to sorted pairs"
-    assert envd.as_dict()["env"] == {"A": "b", "LAKE_ARTIFACT_CACHE": "1"}
+    envd = wm.WorkerSpec.from_dict({"id": "exp", "env": {"SNAKEMAKE_PROFILE": "1", "A": "b"}}, 0)
+    assert envd.env == (("A", "b"), ("SNAKEMAKE_PROFILE", "1")), "normalized to sorted pairs"
+    assert envd.as_dict()["env"] == {"A": "b", "SNAKEMAKE_PROFILE": "1"}
     assert wm._decode_spec(wm._encode_spec(envd)) == envd, "env survives the runner handoff"
     assert wm.WorkerSpec(id="plain").as_dict().get("env") is None, "absent unless configured"
     # Order in the file must not restart a worker; a changed value must.
     assert (
         envd.fingerprint()
-        == wm.WorkerSpec.from_dict({"id": "exp", "env": {"A": "b", "LAKE_ARTIFACT_CACHE": "1"}}, 0).fingerprint()
+        == wm.WorkerSpec.from_dict({"id": "exp", "env": {"A": "b", "SNAKEMAKE_PROFILE": "1"}}, 0).fingerprint()
     )
     assert (
         envd.fingerprint()
-        != wm.WorkerSpec.from_dict({"id": "exp", "env": {"A": "c", "LAKE_ARTIFACT_CACHE": "1"}}, 0).fingerprint()
+        != wm.WorkerSpec.from_dict({"id": "exp", "env": {"A": "c", "SNAKEMAKE_PROFILE": "1"}}, 0).fingerprint()
     )
     assert envd.fingerprint() != wm.WorkerSpec(id="exp").fingerprint()
     # Rejections: a non-string value (TOML's `1` where the consumer wants `"1"`), an unrepresentable
     # name, and any variable the manager sets itself.
     for bad, why in (
-        ({"env": {"LAKE_ARTIFACT_CACHE": 1}}, "non-string value"),
+        ({"env": {"SNAKEMAKE_PROFILE": 1}}, "non-string value"),
         ({"env": {"": "x"}}, "empty name"),
         ({"env": {"A=B": "x"}}, "name containing ="),
         ({"env": {" A": "x"}}, "name with whitespace"),
@@ -193,7 +193,7 @@ try:
         ({"env": {"PROCYON_DATA_HOME": "/tmp/whatever"}}, "credential-isolation sentinel"),
         # TOML accepts a literal NUL escape; execve does not, so a NUL must fail as configuration rather than as an
         # unexplained restart loop at launch.
-        ({"env": {"LAKE_ARTIFACT_CACHE": "1\0"}}, "NUL in a value"),
+        ({"env": {"SNAKEMAKE_PROFILE": "1\0"}}, "NUL in a value"),
         # The whole spec travels as one command-line argument, so an unbounded table becomes E2BIG.
         ({"env": {"BIG": "x" * (16 * 1024 + 1)}}, "oversized table"),
         ({"env": ["A=b"]}, "array instead of a table"),
@@ -263,7 +263,7 @@ try:
                         "enabled": True,
                         "agent": "claude",
                         "only": ["analysis", "fix", "fix-ci"],
-                        "analysis_only": "RepresentationTheory",
+                        "analysis_only": "Inclusive",
                         "analysis_skip": ["Algebra"],
                         "analysis_extra_identities": ["maintainer"],
                         "respect_claims": False,
@@ -315,7 +315,7 @@ worker3 — backing off
   phases:   analysis, fix, fix-ci
   agent:    claude · host sandbox
   pacing:   normal · curve 50%@1h
-  analysis: RepresentationTheory
+  analysis: Inclusive
             skip: Algebra
             also treat as self: maintainer
             claims: ignored
@@ -474,7 +474,7 @@ worker3 — backing off
     probe_state.mkdir(parents=True, exist_ok=True)
     probe_runtime.mkdir(parents=True, exist_ok=True, mode=0o700)
     probe = root / "env-probe.txt"
-    probe_spec = wm.WorkerSpec(id="envprobe", restart="never", env=(("LAKE_ARTIFACT_CACHE", "1"),))
+    probe_spec = wm.WorkerSpec(id="envprobe", restart="never", env=(("SNAKEMAKE_PROFILE", "1"),))
     runner_env = worker_paths.self_env()
     # Write the value to a temporary file and rename it into place: `probe.exists()` must not become
     # true between creating the file and writing its contents, or this reads an empty string.
@@ -483,7 +483,7 @@ worker3 — backing off
             sys.executable,
             "-c",
             "import os, pathlib, sys; tmp = pathlib.Path(sys.argv[1] + '.tmp'); "
-            "tmp.write_text(os.environ.get('LAKE_ARTIFACT_CACHE', '<unset>')); "
+            "tmp.write_text(os.environ.get('SNAKEMAKE_PROFILE', '<unset>')); "
             "os.replace(tmp, sys.argv[1])",
             str(probe),
         ]
@@ -509,7 +509,7 @@ worker3 — backing off
             time.sleep(0.1)
         assert probe.exists(), "the runner never started its worker child"
         seen = probe.read_text()
-        assert seen == "1", f"worker child saw LAKE_ARTIFACT_CACHE={seen!r}"
+        assert seen == "1", f"worker child saw SNAKEMAKE_PROFILE={seen!r}"
     finally:
         runner.terminate()
         try:

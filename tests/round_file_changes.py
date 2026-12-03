@@ -82,31 +82,31 @@ def main():
 
         # 1) committed work, the normal success path: the agent commits and pushes, so the tree is
         # clean and the evidence is only in the range.
-        (repo / "Procyon").mkdir()
-        (repo / "Procyon" / "New.lean").write_text("theorem t : True := trivial\n")
+        (repo / "procyon").mkdir()
+        (repo / "procyon" / "new.py").write_text("x = 1\n")
         git(repo, "add", "-A")
         git(repo, "commit", "-qm", "feat: add")
         out = run(repo, head)
         check("committed files are reported", "files committed this round" in out)
-        check("...naming the file", "Procyon/New.lean" in out)
+        check("...naming the file", "procyon/new.py" in out)
         check("...and nothing is claimed uncommitted", "left uncommitted" not in out)
 
         # 2) an untracked new file left behind: invisible to `git diff`, which is exactly why
         # status --porcelain is the right question.
         head2 = git(repo, "rev-parse", "HEAD").stdout.strip()
-        (repo / "Procyon" / "Abandoned.lean").write_text("sorry\n")
+        (repo / "procyon" / "abandoned.py").write_text("pass\n")
         out = run(repo, head2)
-        check("an untracked leftover is reported", "left uncommitted" in out and "Abandoned.lean" in out)
+        check("an untracked leftover is reported", "left uncommitted" in out and "abandoned.py" in out)
         check("...and no commit is claimed", "files committed" not in out)
 
         # 3) both halves at once.
         git(repo, "add", "-A")
         git(repo, "commit", "-qm", "feat: more")
-        (repo / "Procyon" / "Dirty.lean").write_text("x\n")
+        (repo / "procyon" / "dirty.py").write_text("x\n")
         out = run(repo, head2)
         check(
             "committed and dirty are both reported",
-            "files committed" in out and "left uncommitted" in out and "Dirty.lean" in out,
+            "files committed" in out and "left uncommitted" in out and "dirty.py" in out,
         )
 
         # 5) bounded.
@@ -114,12 +114,12 @@ def main():
         git(repo, "commit", "-qm", "wip")
         head3 = git(repo, "rev-parse", "HEAD").stdout.strip()
         for i in range(60):
-            (repo / "Procyon" / f"F{i}.lean").write_text("x\n")
+            (repo / "procyon" / f"f{i}.py").write_text("x\n")
         git(repo, "add", "-A")
         git(repo, "commit", "-qm", "many")
         out = run(repo, head3)
-        body = [ln for ln in out.splitlines() if ln.strip().startswith("Procyon/")]
-        check("the file list is bounded", len(body) <= tc.work_units._MAX_CHANGED_FILES)
+        body = [ln for ln in out.splitlines() if ln.strip().startswith("procyon/")]
+        check("the file list is bounded", 0 < len(body) <= tc.work_units._MAX_CHANGED_FILES)
         check("...and says how many it elided", "more" in out)
 
         # 7) checking a PR out is not committing it. The checkout sits on main; the PR branch carries

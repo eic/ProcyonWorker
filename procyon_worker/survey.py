@@ -539,7 +539,7 @@ def fix_disposition(
         # Blocking, but no rubric carries a FINDING: every blocking state is `error` (the reviewer
         # backend failed inside the round and posted no verdict) or `absent` (never run). A fixer
         # cannot change either — only a re-review can — so scheduling one burns the per-head budget
-        # on a commit it will never move: eic/Procyon#169 was retired "3/3 — needs a human"
+        # on a commit it will never move: upstream, pull request #169 was retired "3/3 — needs a human"
         # by exactly this, one provider outage erroring every rubric and three fixer rounds finding
         # nothing to fix. The blocking rule itself is deliberately coarse (an un-run rubric must
         # block the merge), so the fix stage refines it here. Mirrors the engine's own

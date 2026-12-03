@@ -4,7 +4,7 @@
 `author_association` is viewer-dependent: a reviewer who is a PRIVATE org member reads as MEMBER to
 themselves but as CONTRIBUTOR (or NONE) to an outside contributor. The old trust filter
 ({OWNER, MEMBER, COLLABORATOR}) therefore silently discarded legitimate scoreboards for every
-unprivileged contributor — Bryan's PR #470 had a real kim-em scoreboard with four blocking rubrics that
+unprivileged contributor — upstream, Bryan's PR #470 had a real maintainer's scoreboard with four blocking rubrics that
 his worker treated as "no scoreboard at this head", so `fix` never ran. gh_meta now identifies the
 scoreboard by the <!--procyon-scoreboard--> marker alone and parses the newest one's meta. This mirrors
 the live merge gate's deliberate no-access-bar policy: the scoreboard supplies review state, while

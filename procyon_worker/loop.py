@@ -156,7 +156,7 @@ def cmd_loop(
 
     def terminate(_signum, _frame) -> None:
         # run_round_subprocess catches KeyboardInterrupt and tears down the round's process
-        # group before re-raising, so use that same proven cleanup path for Compose SIGTERM.
+        # group before re-raising, so use that same proven cleanup path for a SIGTERM from a service manager.
         raise _LoopTerminated
 
     signal.signal(signal.SIGTERM, terminate)

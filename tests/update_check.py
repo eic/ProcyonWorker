@@ -1,18 +1,15 @@
 #!/usr/bin/env python3
-"""The PyPI update hint: `workers status` and the dashboard say when a newer procyon is
-published, and which live workers still run older code than the one installed. Never installs.
+"""The restart hint: `workers status` and the dashboard say which live workers still run older code
+than the one installed. Nothing is installed, and nothing is asked of a package index.
 
 Properties under test:
-  - only final releases count: pre-releases, dev builds and fully yanked releases are never suggested;
-  - the PyPI answer is cached for a day, a failed lookup for a few hours, and a failure never raises;
-  - the notice appears only when PyPI is strictly ahead, names both versions and an upgrade command
-    that fits how this copy was installed (pip, uv tool, pipx, VCS; none for an editable checkout);
-  - $PROCYON_NO_UPDATE_CHECK=1 and a bare source tree (nothing installed) both mean no check;
+  - the module makes no network request and names no index (the upstream release lookup is gone);
+  - the installed version is read under this fork's distribution name;
   - a live worker launched on an older version than the installed one is flagged restart-pending;
-  - `workers status` prints the update line and the per-worker hint;
+  - `workers status` prints the per-worker hint;
   - `workers restart --all [--after-round]` targets every enabled worker, and ids and --all exclude.
 
-Dependency-free; no network (every fetch is a stub).
+Dependency-free; no network.
 """
 
 import json
@@ -32,7 +29,6 @@ for key in ("PROCYON_CONFIG_HOME", "PROCYON_WORKERS_CONFIG", "PROCYON_WORKERS_ST
 os.environ["XDG_CONFIG_HOME"] = str(root / "config")
 os.environ["XDG_STATE_HOME"] = str(root / "state")
 os.environ["PROCYON_RUNTIME_DIR"] = str(root / "run")
-os.environ.pop("PROCYON_NO_UPDATE_CHECK", None)
 
 import procyon_worker.update_check as uc  # noqa: E402
 import procyon_worker.worker_manager as wm  # noqa: E402
@@ -47,114 +43,18 @@ def check(name, got, want):
     fails += not ok
 
 
-# --- versions ---------------------------------------------------------------------------------------
-check("final release key", uc.version_key("0.16.0"), (0, 16))
-check("1.0 == 1.0.0", uc.version_key("1.0") == uc.version_key("1.0.0"), True)
-check("0.10.0 > 0.9.3", uc.version_key("0.10.0") > uc.version_key("0.9.3"), True)
-for v in ("0.17.0rc1", "0.17.0.dev3", "0.16.0+local", "", "junk"):
-    check(f"not a final release: {v!r}", uc.version_key(v), None)
-
-f = [{"yanked": False}]
-payload = {
-    "releases": {
-        "0.15.0": f,
-        "0.16.0": f,
-        "0.17.0rc1": f,  # pre-release: skipped
-        "0.18.0": [{"yanked": True}, {"yanked": True}],  # every file yanked: skipped
-        "0.19.0": [],  # no files: skipped
-    }
-}
-check("newest final, non-yanked release", uc.latest_from_pypi(payload), "0.16.0")
-check("malformed payload", uc.latest_from_pypi({"releases": []}), None)
-
-# --- the cache ---------------------------------------------------------------------------------------
-cache = root / "cache" / "update-check.json"
-calls = []
-
-
-def fetch_ok(timeout):
-    calls.append(timeout)
-    return "0.17.0"
-
-
-def fetch_fail(timeout):
-    calls.append(timeout)
-    raise OSError("network unreachable")
-
-
-T0 = 1_000_000.0
-check("first lookup asks PyPI", uc.latest_version(cache, now=T0, fetch=fetch_ok), "0.17.0")
-check("and caches the answer", json.loads(cache.read_text())["latest"], "0.17.0")
-check("a fresh cache is reused", (uc.latest_version(cache, now=T0 + 3600, fetch=fetch_fail), len(calls)), ("0.17.0", 1))
+# --- no release lookup ---------------------------------------------------------------------------------
+source = (REPO / "procyon_worker" / "update_check.py").read_text()
+check("the module imports no network client", [w for w in ("urllib", "http.client", "socket") if w in source], [])
+check("and names no URL", "://" in source, False)
 check(
-    "a day later it asks again; a failure is None, not an exception",
-    uc.latest_version(cache, now=T0 + uc.CHECK_INTERVAL_S + 1, fetch=fetch_fail),
-    None,
+    "the upstream lookup is gone",
+    [n for n in ("update_available", "latest_version", "upgrade_command") if hasattr(uc, n)],
+    [],
 )
-check("the failure is remembered", "error" in json.loads(cache.read_text()), True)
-n = len(calls)
-uc.latest_version(cache, now=T0 + uc.CHECK_INTERVAL_S + 60, fetch=fetch_ok)
-check("no retry inside the failure window", len(calls), n)
-check(
-    "retried once the failure window passes",
-    uc.latest_version(cache, now=T0 + uc.CHECK_INTERVAL_S + uc.FAILURE_RETRY_S + 2, fetch=fetch_ok),
-    "0.17.0",
-)
-cache.write_text("{not json")
-check("a corrupt cache is re-fetched", uc.latest_version(cache, now=T0, fetch=fetch_ok), "0.17.0")
-
-# --- install kind and upgrade command ----------------------------------------------------------------
-real_direct_url = uc._direct_url
-uc._direct_url = lambda: {"dir_info": {"editable": True}}
-check("editable install", uc.install_kind("/x/venv"), "editable")
-uc._direct_url = lambda: {"vcs_info": {"vcs": "git"}}
-check("VCS install", uc.install_kind("/x/venv"), "vcs")
-uc._direct_url = lambda: {}
-check("uv tool", uc.install_kind("/home/u/.local/share/uv/tools/procyon"), "uv-tool")
-check("pipx", uc.install_kind("/home/u/.local/pipx/venvs/procyon"), "pipx")
-check("plain venv", uc.install_kind("/project/venv"), "pip")
-uc._direct_url = real_direct_url
-check("pip command", uc.upgrade_command("pip", "/v/bin/python"), "/v/bin/python -m pip install -U procyon")
-check(
-    "VCS installs move to the release",
-    uc.upgrade_command("vcs", "/v/bin/python"),
-    "/v/bin/python -m pip install -U procyon",
-)
-check("uv tool command", uc.upgrade_command("uv-tool"), "uv tool upgrade procyon")
-check("pipx command", uc.upgrade_command("pipx"), "pipx upgrade procyon")
-check("editable: no package command", uc.upgrade_command("editable"), None)
-
-# --- the notice ----------------------------------------------------------------------------------------
-real_installed = uc.installed_version
-real_kind = uc.install_kind
-
-
-def notice(installed, latest, now=T0):
-    uc.installed_version = lambda: installed
-    uc.install_kind = lambda prefix=None: "pip"
-    cache.unlink(missing_ok=True)
-    try:
-        return uc.update_available(cache, now=now, fetch=lambda timeout: latest)
-    finally:
-        uc.installed_version, uc.install_kind = real_installed, real_kind
-
-
-info = notice("0.16.0", "0.17.0")
-check("newer on PyPI: a notice", (info.installed, info.latest) if info else None, ("0.16.0", "0.17.0"))
-check("it names both versions", "0.17.0 is available (installed 0.16.0)" in info.message(), True)
-check("and the graceful restart", "procyon workers restart --all --after-round" in info.message(), True)
-check("same version: none", notice("0.16.0", "0.16.0"), None)
-check("installed is ahead: none", notice("0.17.0", "0.16.0"), None)
-check("PyPI did not answer: none", notice("0.16.0", None), None)
-check("a dev build of X is told about the final X", notice("0.16.1.dev3+g1234", "0.16.1") is not None, True)
-check("a dev build ahead of PyPI: none", notice("0.17.0.dev3", "0.16.0"), None)
-check("a post-release of X: none for X", notice("0.16.0.post1", "0.16.0"), None)
-check("not installed (a bare source tree): none", notice(None, "0.17.0"), None)
-os.environ["PROCYON_NO_UPDATE_CHECK"] = "1"
-check("disabled by env: none", notice("0.16.0", "0.17.0"), None)
-os.environ.pop("PROCYON_NO_UPDATE_CHECK", None)
-editable = uc.UpdateInfo("0.16.0", "0.17.0", None)
-check("editable notice says to update the checkout", "update your checkout" in editable.message(), True)
+check("the distribution is this fork's", uc.DIST, "procyon-worker")
+pyproject = (REPO / "pyproject.toml").read_text()
+check("and is the name the package is built under", f'name = "{uc.DIST}"' in pyproject, True)
 
 # --- restart pending -----------------------------------------------------------------------------------
 check("older running than installed", uc.restart_pending("0.16.0", "0.17.0"), True)
@@ -182,19 +82,14 @@ item = {
     "sandbox": "host",
     "spec": specs[0].as_dict(),
 }
-lines = wm._worker_status_lines(config, [item], True, width=200, update=info.message())
-check("status prints the update line", any(line.startswith("update:  procyon 0.17.0") for line in lines), True)
+lines = wm._worker_status_lines(config, [item], True, width=200)
 check(
-    "and flags the worker still on older code",
+    "status flags the worker still on older code",
     any(line.startswith("a — ") and "running 0.16.0; restart to pick up 0.17.0" in line for line in lines),
     True,
 )
 lines = wm._worker_status_lines(config, [dict(item, restart_pending=False)], True, width=200)
-check(
-    "no update and nothing pending: neither line",
-    any("update:" in x or "restart to pick up" in x for x in lines),
-    False,
-)
+check("nothing pending: no hint", any("restart to pick up" in x for x in lines), False)
 
 # The snapshot judges restart-pending from the version recorded at launch.
 state = wm.workers_state_dir()

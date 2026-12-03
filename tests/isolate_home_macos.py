@@ -3,7 +3,7 @@
 
 Claude Code and gh both keep their credentials in the login Keychain, which `security` resolves through
 $HOME. Repointing $HOME therefore made both unreachable: the pacer found no Claude creds and parked
-every non-default worker in a 300s sleep for ever (kim-em/ProcyonWorker#135, Jeremy Kahn), and gh lost
+every non-default worker in a 300s sleep for ever (#135 of the upstream worker, Jeremy Kahn), and gh lost
 its token (Bryan's report). It isolated nothing in exchange, because the Keychain is one per-login-user
 store. So on macOS the isolation is $CLAUDE_CONFIG_DIR + $CODEX_HOME and $HOME is left alone; off macOS
 $HOME still moves and the same two variables ride along.

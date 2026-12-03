@@ -47,8 +47,9 @@ flag does nothing: the Keychain is the store, and the section below applies
 instead.
 
 When it is on: it renews the file the operator owns, never a worker's stripped
-mirror, and it never touches a credential carrying no refresh token, so the
-Docker deployment's dedicated refresher stays the single writer there. Rotations
+mirror, and it never touches a credential carrying no refresh token, so a
+deployment with one dedicated refresher (`scripts/oauth_refresh_loop.py`) keeps
+that process as the single writer. Rotations
 are rate-limited by markers beside the credential, shared across every worker on
 the host. Only the paths about to run something renew — the loop pacing towards a
 round, a round resolving the model it will launch, and the launch stage. Reading
@@ -91,9 +92,6 @@ nothing here, so that run is the only way back.
 A locked Keychain, which is what you get headless or over SSH, reports
 unavailable with a hint to `security unlock-keychain` first.
 
-Bubble uses the credential file directly where Claude stores credentials in a
-file; on macOS it receives the Keychain credential through the private handoff
-described in [the sandbox notes](sandbox.md).
 
 ## Reading Claude's two windows
 
@@ -119,8 +117,8 @@ as no constraint.
 ## Waking after a reset
 
 A worker held by quota sleeps until the moment its blocking window frees, and
-every worker on the same account works out the same moment. On 2026-11-11 five
-workers on one Claude account woke within two minutes of a 07:00 reset. They
+every worker on the same account works out the same moment. Upstream, on
+2026-11-11, five workers on one Claude account woke within two minutes of a 07:00 reset. They
 launched two reviews and three fix rounds together, all on a fresh reading of 0%
 used, and the 5-hour window was gone by 07:21.
 
@@ -184,7 +182,7 @@ fleet's requests for the same answer, and then every worker found out about the
   block for as long as the cache keeps it, but once it is that old a permissive
   reading counts as unknown, and the worker waits as if the window were unreadable.
   Usage only rises inside a window, and other workers on the account keep spending
-  while the endpoint refuses to answer. On 2026-11-11 two workers launched reviews
+  while the endpoint refuses to answer. Upstream, on 2026-11-11, two workers launched reviews
   for an hour on a 0% reading from 07:01, though the window was used up by 07:21.
 
 A different access token (an account switch) is never served another token's
@@ -208,7 +206,7 @@ install on the same account do not share with this one.
 
 ## The spend journal
 
-Each Claude agent run (a fix, progress, analysis or rebase round), and each Claude
+Each Claude agent run (a fix, bump, analysis or rebase round), and each Claude
 call of a host review round, appends one JSON line to `spend.jsonl` in the same directory as the shared usage reading: the
 account's directory when the login names its account, otherwise
 `.procyon-quota/` beside the credential source. It is written whatever the
@@ -229,8 +227,7 @@ and `[rate limit]` lines show the cost, tokens and utilization.
 
 The review engine writes its lines itself (label `review-claude:<model>`), when
 the worker names the journal in `$PROCYON_CLAUDE_SPEND_JOURNAL`. It dates
-their readings to the call's start, the cautious side. Bubble review rounds are
-not journaled. Like the shared reading, the journal belongs to the account, so
+their readings to the call's start, the cautious side. Like the shared reading, the journal belongs to the account, so
 workers on separate logins for one account write to one journal.
 
 **A fresh journal reading stands in for the usage endpoint.** The rate-limit

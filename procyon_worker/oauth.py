@@ -44,7 +44,7 @@ CODEX_REFRESH_PLACEHOLDER = "rt.0.procyon-worker-placeholder-never-a-real-refres
 
 def _user_agent() -> str:
     try:
-        version = importlib.metadata.version("procyon")
+        version = importlib.metadata.version("procyon-worker")
     except importlib.metadata.PackageNotFoundError:
         version = "unknown"
     return f"procyon-worker/{version} (+https://github.com/eic/ProcyonWorker)"

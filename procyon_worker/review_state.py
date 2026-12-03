@@ -161,7 +161,7 @@ class ReviewState:
         We DON'T gate on the comment author's repo association. `author_association` is viewer-dependent:
         a reviewer who is a PRIVATE org member reads as MEMBER to themselves but as CONTRIBUTOR/NONE to an
         outside contributor, so an association filter silently discarded legitimate scoreboards for every
-        unprivileged contributor (Bryan's PR #470: a real kim-em scoreboard, four blocking rubrics, that
+        unprivileged contributor (upstream, Bryan's PR #470: a real maintainer's scoreboard, four blocking rubrics, that
         his worker treated as "no scoreboard at this head" — so `fix` never ran). This mirrors the live
         merge gate's deliberate no-access-bar policy: the newest marked scoreboard supplies the review
         verdict, while trusted CI still supplies the build, scope, and bump-guard boundaries. A forged

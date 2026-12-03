@@ -42,7 +42,7 @@ check(
 
 # Plain Bubble bootstrap output and unrelated JSON remain byte-for-byte intact before the agent starts.
 codex = tc.AgentTranscriptRenderer("codex")
-check("plain bootstrap output passes through", codex.render_line("lake build: ok\n") == "lake build: ok\n")
+check("plain bootstrap output passes through", codex.render_line("pytest: ok\n") == "pytest: ok\n")
 check("pre-agent JSON passes through", codex.render_line('{"build":"ok"}\n') == '{"build":"ok"}\n')
 
 out = event(codex, {"type": "thread.started", "thread_id": "codex-session"})
@@ -68,14 +68,14 @@ out = event(
         "item": {
             "id": "c1",
             "type": "command_execution",
-            "command": "lake build",
+            "command": "python3 -m pytest -q",
             "aggregated_output": "",
             "exit_code": None,
             "status": "in_progress",
         },
     },
 )
-check("Codex command invocation is retained", out == "[tool shell]\nlake build\n")
+check("Codex command invocation is retained", out == "[tool shell]\npython3 -m pytest -q\n")
 big_result = "HEAD\n" + "x" * (TOOL_RESULT_LIMIT + 123) + "\nTAIL"
 out = event(
     codex,
@@ -84,7 +84,7 @@ out = event(
         "item": {
             "id": "c1",
             "type": "command_execution",
-            "command": "lake build",
+            "command": "python3 -m pytest -q",
             "aggregated_output": big_result,
             "exit_code": 0,
             "status": "completed",
@@ -98,7 +98,7 @@ check("large result reports exact omitted bytes", f"[... omitted {omitted} bytes
 
 patch_command = """apply_patch <<'PATCH'
 *** Begin Patch
-*** Update File: Procyon/A.lean
+*** Update File: procyon/a.py
 @@
 -old private diff
 +new private diff
@@ -116,7 +116,7 @@ out = event(
         },
     },
 )
-check("Codex apply_patch body is suppressed", "Procyon/A.lean" in out and "private diff" not in out)
+check("Codex apply_patch body is suppressed", "procyon/a.py" in out and "private diff" not in out)
 
 out = event(
     codex,
@@ -126,8 +126,8 @@ out = event(
             "id": "f1",
             "type": "file_change",
             "changes": [
-                {"path": "Procyon/A.lean", "kind": "update"},
-                {"path": "Procyon/B.lean", "kind": "add"},
+                {"path": "procyon/a.py", "kind": "update"},
+                {"path": "procyon/b.py", "kind": "add"},
             ],
             "status": "completed",
         },
@@ -135,7 +135,7 @@ out = event(
 )
 check(
     "Codex file changes list actions and paths",
-    "- update Procyon/A.lean" in out and "- add Procyon/B.lean" in out,
+    "- update procyon/a.py" in out and "- add procyon/b.py" in out,
 )
 check("Codex file changes contain no diff", "diff --git" not in out and "@@" not in out)
 
@@ -217,7 +217,7 @@ out = event(
                     "id": "tool-1",
                     "name": "Edit",
                     "input": {
-                        "file_path": "Procyon/A.lean",
+                        "file_path": "procyon/a.py",
                         "old_string": "SECRET OLD BODY",
                         "new_string": "SECRET NEW BODY",
                     },
@@ -228,7 +228,7 @@ out = event(
 )
 check("Claude narration is retained", "[assistant]\nI will inspect the failing file." in out)
 check("Claude raw thinking is omitted", "hidden chain of thought" not in out)
-check("Claude edit lists its path", "[tool Edit]" in out and "Procyon/A.lean" in out)
+check("Claude edit lists its path", "[tool Edit]" in out and "procyon/a.py" in out)
 check("Claude edit bodies are suppressed", "SECRET OLD BODY" not in out and "SECRET NEW BODY" not in out)
 check("Claude edit reports body sizes", '"old_string_bytes": 15' in out and '"new_string_bytes": 15' in out)
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Leaked-background-process sweep (the orphaned build-waiter).
 
-A tool-using `claude` agent backgrounds a long `lake build` and Claude Code's Bash tool waits on it with
+A tool-using `claude` agent backgrounds a long workflow run and Claude Code's Bash tool waits on it with
 a synthesized `until ... do sleep; done` poll-loop (one job-control variant busy-spins a whole core). When
 the agent exits 0, that loop has no live parent and reparents to init — surviving forever. The round runs
 in its OWN session, and the loop driver's timeout teardown (kill_round_group) only fires on the abnormal

@@ -11,7 +11,7 @@ Nothing needs to exist first. `workers add` creates the config, writes the
 definition, and starts a manager:
 
 ```bash
-procyon workers add                        # an enabled worker1, the whole cascade
+procyon workers add                        # an enabled worker01, the whole cascade
 procyon workers add reviewer --only review # a focused, named worker
 procyon workers                            # desired and actual state
 procyon workers logs --follow reviewer     # its durable console log
@@ -49,11 +49,11 @@ A small configuration might look like this. The repository also includes
 version = 1
 
 [[workers]]
-id = "worker1"
+id = "worker01"
 enabled = true
 
 [[workers]]
-id = "worker2"
+id = "worker02"
 enabled = true
 agent = "codex"
 only = ["rebase", "review"]
@@ -99,15 +99,15 @@ other top-level key is an error, as is any unrecognized field inside a
 | --- | --- | --- | --- |
 | `id` | string | required | `[a-z0-9-]+`, at most 40 characters; namespaces the worker's state, checkout, review store, and logs |
 | `enabled` | bool | `true` | Desired running state. `false` stops the worker without forgetting it |
-| `agent` | string | `"auto"` | `auto`, `codex`, `claude`, `kiro`, `deepseek`, or `minimax` |
-| `only` | string list | `[]` | Work phases: `rebase`, `bump`, `progress`, `fix-ci`, `fix`, `review`, `analysis`, `lint-repair`. Empty means the whole cascade |
-| `sandbox` | string | `"host"` | `host` or `bubble`. Progress-report rounds always run on the host |
+| `agent` | string | `"auto"` | `auto`, `codex`, `claude`, `kiro`, `deepseek`, `minimax`, `gemini`, or `local` |
+| `only` | string list | `[]` | Work phases: `rebase`, `bump`, `fix-ci`, `fix`, `review`, `analysis`. Empty means the whole cascade |
+| `sandbox` | string | `"host"` | `host`. `bubble` is refused when the file is validated, as is the older `bubble = true`: the sandbox is not available here (see [the sandbox notes](sandbox.md)) |
 | `ignore_quota` | bool | `false` | Skip soft pacing. Provider hard limits still apply; an `auto` worker cannot launch with this enabled |
 | `auto_refresh` | bool | `false` | Renew this worker's Claude access token when it expires, instead of parking until a human runs `claude`. Only safe when nothing else uses the same credential file — the refresh token is single-use, so pair it with `claude_config_dir`. See [quota and pacing](quota.md) |
-| `analysis_only` | string | unset | The single analysis area for analysis rounds. `""` means all areas; unset means a fresh random area each round |
-| `analysis_skip` | string list | `[]` | Analysis areas to exclude. `analysis_only` wins on overlap |
-| `analysis_extra_identities` | string list | `[]` | Extra GitHub logins whose claimed intentions count as this worker's own |
-| `respect_claims` | bool | `true` | Whether to avoid intentions others have claimed |
+| `analysis_only` | string | unset | The single plan area for analysis rounds. `""` means all areas; unset means a fresh random area each round |
+| `analysis_skip` | string list | `[]` | Plan areas to exclude. `analysis_only` wins on overlap |
+| `analysis_extra_identities` | string list | `[]` | Extra GitHub logins whose Intention issues count as this worker's own |
+| `respect_claims` | bool | `true` | Whether to avoid targets named in other people's Intention issues |
 | `source` | string | unset | Supplementary repository directory or URL. Requires `analysis` in `only` and a non-empty `analysis_only` |
 | `author_model` | string | unset | Exact authoring model. Requires an `agent` other than `auto` |
 | `author_effort` | string | unset | Authoring reasoning effort for Codex, Claude, or Kiro. Requires an explicit `agent` |
@@ -124,7 +124,8 @@ current round**, without disturbing unchanged workers. See
 [rolling out a change](#rolling-out-a-change-one-worker-at-a-time).
 
 `env` exists for running one worker differently from its peers when the
-difference has no flag: an A/B of a build setting, for instance. It is part of
+difference has no flag: a different container runtime or Snakemake profile, for
+instance. It is part of
 the fingerprint, so editing it restarts that worker and leaves the others alone,
 and both `workers status` and the dashboard name the variables it sets, so the
 odd worker out is visible rather than mysterious.
@@ -136,21 +137,17 @@ mechanisms `procyon` already uses (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
 `KIRO_API_KEY`), which keep them in files rather than argv. Status output prints
 only the variable names for the same reason.
 
-Every worker enables `LAKE_ARTIFACT_CACHE=1` and
-`LAKE_RESTORE_ARTIFACTS=1` by default. The second setting belongs with the first:
-with the artifact cache writable, Lake may keep a build product in its store
-instead of the build directory, and Procyon's audits (`lake exe axioms`, `lake
-exe module-system`) resolve `.olean`s through the Lean search path. Restoring the
-copy keeps them working, and measured on a 1500-declaration module, returning to
-a previously built state still fell from 4s of recompilation to 0s of restore.
-An explicit value in a worker's `env` table overrides either default.
+The settings that say how an analysis runs have no flag, so this table is where
+one worker gets its own. They are read from the worker's environment, which is
+the manager's environment plus this table:
 
-The trade is disk: old build generations remain in the store, and Lake supplies
-no selective eviction — `lake cache clean` empties it all or nothing. Procyon
-records the toolchain on canonical `main` for each worker and clears that
-worker's default Lake cache when the pin changes. The first observed pin only
-seeds the record; there is deliberately no size- or calendar-based cleanup. An
-operator-supplied `LAKE_CACHE_DIR` is never deleted automatically.
+```toml
+[workers.env]
+PROCYON_CONTAINER_RUNTIME = "apptainer"
+PROCYON_APPTAINER_CACHEDIR = "/scratch/me/apptainer"
+```
+
+See [where analyses run](reference.md#where-analyses-run) for what each means.
 
 ## `workers add` flags
 
@@ -162,7 +159,7 @@ entry with `enabled = true`.
 | `worker_id` | `id`; omit it for the next free `workerN` |
 | `--agent AGENT` | `agent` |
 | `--only TASKS` | `only`, as a comma-separated list |
-| `--sandbox {host,bubble}` | `sandbox` |
+| `--sandbox {host,bubble}` | `sandbox`; `bubble` is refused |
 | `--ignore-quota` | `ignore_quota`; use with an explicit subscription agent |
 | `--auto-refresh` | `auto_refresh` |
 | `--analysis-only AREA` | `analysis_only` |
@@ -183,7 +180,7 @@ always writes `enabled = true`. Use `workers edit` for those.
 | Action | What it does |
 | --- | --- |
 | _(none)_ | Same as `status` |
-| `status [--json] [--watch]` | Desired and actual state, plus a hint when a newer release is on PyPI or a worker still runs older code (see [upgrading](#upgrading)). Exits nonzero if the manager is offline or a wanted worker is not alive |
+| `status [--json] [--watch]` | Desired and actual state, plus a hint when a worker still runs older code than the one installed (see [upgrading](#upgrading)). Exits nonzero if the manager is offline or a wanted worker is not alive |
 | `apply [--check]` | Validate the TOML schema and manager-level rules, then reconcile. `--check` validates only |
 | `add [ID] [flags]` | Append an enabled definition and reconcile |
 | `enable ID` / `disable ID` | Persist desired running or stopped state |
@@ -286,7 +283,7 @@ A worker that is drained when its definition changes stays down until `resume`,
 as the drain asked.
 
 A graceful restart uses the same between-rounds stop as `drain`. A worker that
-cannot honour it (one older than drain support, 0.9.0, or a hung loop) is stopped
+cannot honour it (a hung loop) is stopped
 outright once the restart has waited `ROUND_TIMEOUT` plus ten minutes, and then
 restarted. So a rollout never stalls, and no healthy round is cut short, since
 every round ends within `ROUND_TIMEOUT`. `$PROCYON_GRACEFUL_RESTART_TIMEOUT`
@@ -299,41 +296,38 @@ setting out gradually instead, put it in each worker's `env` table.
 
 ## Upgrading
 
-`workers status` and the dashboard check PyPI for a newer `procyon` at
-most once a day (a failed lookup is retried after six hours) and, when one is
-out, say so:
+This fork publishes no releases; you install it from its repository and upgrade
+it the same way, when you choose to:
 
-```text
-update:  procyon 0.17.0 is available (installed 0.16.0): upgrade with
-         `/path/to/python -m pip install -U procyon`, then
-         `procyon workers restart --all --after-round`
+```bash
+uv tool install --force git+https://github.com/eic/ProcyonWorker
+procyon workers restart --all --after-round
 ```
 
-The command matches how this copy was installed: pip (including a VCS
-install, which it moves onto the release), `uv tool upgrade`, or
-`pipx upgrade`. An editable checkout is told to update the checkout instead.
-Only final releases are suggested. Nothing is ever installed for you: an
+Nothing checks for a newer version and nothing is ever installed for you: an
 upgrade changes the code that decides when the workers spend, so it stays your
-call. `PROCYON_NO_UPDATE_CHECK=1` turns the check off; a source tree
-that is not installed (the Docker image) is never checked.
+call. (The upstream worker asks PyPI for a newer release; that lookup is removed
+here, where there is no release to find.)
 
 Upgrading the package does not touch running workers: each keeps the code it
 started with. Every worker records the version it launched on, and until it
-restarts, `workers status` marks it `(running 0.16.0; restart to pick up
-0.17.0)` and the dashboard lists it. `workers restart --all --after-round`
+restarts, `workers status` marks it `(running <old>; restart to pick up <new>)`
+and the dashboard lists it. `workers restart --all --after-round`
 lets each finish its round and then starts it on the new code. The manager
-process keeps running the old code too; when a release changes the manager
+process keeps running the old code too; when an upgrade changes the manager
 itself, restart it the way [draining for a restart](#draining-for-a-restart)
-shows, so no round is cut short.
+shows, so no round is cut short. A worker run from a clone with `./procyon` has
+no installed version and is never marked.
 
 ## Worker ids and credential isolation
 
-Every worker id namespaces its state, checkout, review store, logs, and Bubble
-home. Workers coordinate through GitHub rather than sharing local mutable state,
+Every worker id namespaces its state, checkout, review store, and logs. Workers
+coordinate through GitHub rather than sharing local mutable state,
 so several workers can use one host without sharing a checkout. A maintenance
 branch claim lives in the PR head repository, where the worker that can update
-the branch can also maintain its lease; analysis and progress claims use the
-canonical repository by default. Review markers, claims, and compare-and-swap
+the branch can also maintain its lease; an authoring agent's claim on its target
+goes to the canonical repository by default, where it is a no-op without push
+access (see [the claim namespace](reference.md#the-claim-namespace)). Review markers, claims, and compare-and-swap
 push and PR helpers keep workers from overwriting one another when they select
 the same target.
 
@@ -343,79 +337,19 @@ Claude and Codex credential copies. GitHub CLI and Git configuration remain
 shared so the worker still acts as the operator's `gh` account. `--isolate-home`
 applies the same isolation when the id is literally `default`.
 
-The Lean build caches are handled outside that isolation, in two different
-ways, because they are written differently.
-
-Toolchains are shared outright: `$ELAN_HOME` points at the login user's
-`~/.elan`, so one install serves every worker and your own checkouts. Installing
-a toolchain takes a per-toolchain lock and lands by rename, so workers racing for
-the same one is safe. Left per-worker, 22 installs covered 6 distinct toolchains.
-
-Mathlib's `.ltar` cache is *not* shared as a download target. `lake exe cache
-get` takes no lock, and in any checkout older than
-https://github.com/leanprover-community/mathlib4/pull/42752 it writes fixed-name
-temporary files, so two workers downloading into one directory can leave a
-corrupt `.ltar` under a name every later run trusts — including yours. Each
-worker therefore downloads into its own `$MATHLIB_CACHE_DIR` under its state
-directory, and before each round it exchanges *finished* files with the pool by
-hardlink: it promotes what it fetched last round and takes a link to everything
-the pool has that it lacks. A hardlink is atomic and an existing name is never
-replaced, so the pool only ever gains complete artifacts, costs no extra disk,
-and a worker downloads only what nobody on the machine has. Left per-worker
-entirely, half of one week's 10.2 GB of `.ltar` traffic was a file another worker
-already had.
-
-`$LAKE_CACHE_DIR` stays per-worker too. It normally sits under the toolchain
-directory, and would otherwise follow `$ELAN_HOME` into the pool, but unlike an
-install it is written throughout every build. That keeps the default
-`LAKE_ARTIFACT_CACHE` store private to the worker that fills it. Once canonical
-`main` moves to a different `lean-toolchain`, the next host checkout preparation
-clears this private store while no agent is
-running. Switching between PR branches does not count as a bump and therefore
-does not churn the cache.
-
-Setting any of the three yourself overrides this. `scripts/share-build-caches`
-folds the private copies an already-running fleet accumulated into the pool
-without re-downloading them.
-
-### Where `.lake` lives
-
-Each checkout's own `.lake` (its dependency checkouts and build outputs) is the
-largest thing a worker writes: a full Procyon build leaves a few hundred
-thousand files there. By default it sits inside the checkout. On a cluster whose
-project filesystem limits the number of files per user, one new worker building
-there can exhaust the limit, after which every worker's writes fail with
-"Disk quota exceeded". Set `PROCYON_LAKE_ROOT` (in the service
-environment, or per worker under `[workers.env]`) to a directory without that
-limit, such as node-local scratch:
-
-```toml
-[workers.env]
-PROCYON_LAKE_ROOT = "/scratch/me/procyon"
-```
-
-Before each host round the worker makes `checkouts/<id>/Procyon/.lake` a
-symlink to `$PROCYON_LAKE_ROOT/<id>/dot-lake`. That includes a worker's
-first round, before anything has been built. An existing real `.lake` is moved
-into an empty target once, so its builds are kept. If the target already has
-contents, the worker leaves both alone and fails the round with a message naming
-them. A `.lake` that already links somewhere else is left as it is, and nothing is created under the root for it. If someone deleted the target behind the link, it is recreated empty and Lake repopulates it on the next build.
-The worker also adds `/.lake` to the checkout's `.git/info/exclude`, because
-Procyon's `.gitignore` entry `/.lake/` does not match a symlink.
-
-Each worker gets its own directory: a `.lake` cannot be shared, because
-checkouts on different PRs pin different dependency revisions and would
-overwrite each other's packages mid-build. The Mathlib download pool above is
-what workers share. A node-local root and an `PROCYON_BUILD_PREFIX` that
-runs builds on another node do not combine: the build node must see `.lake` at
-the same path.
+Container images are affected by that private `$HOME`, and nothing in the worker
+manages them. Docker keeps images in its daemon's store, which every worker on
+the host shares. Apptainer keeps its cache where `APPTAINER_CACHEDIR` says, which
+a worker sets from `PROCYON_APPTAINER_CACHEDIR`; left unset, Apptainer's default
+is under `$HOME`, as is rootless Podman's image store, so on Linux each isolated
+worker would fetch, and for Apptainer convert, its own copy of every image. For
+Apptainer, point all workers at one directory to avoid that. Whether several
+workers can safely fill one Apptainer cache at the same moment has not been
+tried here, and neither has Podman under a private `$HOME`.
 
 On macOS, `$HOME` stays unchanged because both Claude Code and GitHub CLI use the
 login Keychain. `procyon` redirects `$CLAUDE_CONFIG_DIR` and `$CODEX_HOME`, which
-isolates Codex, but host workers still share the login user's Claude account.
-Bubble rounds copy that shared Claude credential into a private transient
-directory without modifying the Keychain. See [the sandbox notes](sandbox.md)
-for that handoff.
+isolates Codex, but workers still share the login user's Claude account.
 
 What an isolated worker inherits is the credential, not your configuration. Its
 `.claude` directory gets a `settings.json` of its own, no `CLAUDE.md`, and only
@@ -443,15 +377,15 @@ Giving each Claude worker its own login removes the sharing:
 
 ```toml
 [[workers]]
-id = "worker1"
+id = "worker01"
 agent = "claude"
 auto_refresh = true
-claude_config_dir = "~/.config/procyon/claude/worker1"
+claude_config_dir = "~/.config/procyon/claude/worker01"
 ```
 
 ```console
-$ procyon workers login worker1    # opens claude; run /login, then /exit
-$ procyon workers restart worker1
+$ procyon workers login worker01    # opens claude; run /login, then /exit
+$ procyon workers restart worker01
 ```
 
 Each login is a separate OAuth grant on the same account, so the worker still
