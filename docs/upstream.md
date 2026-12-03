@@ -154,6 +154,22 @@ The worker does not renew the agent's claim. `scripts/claim.sh`, for a caller th
 defaults to the shared claims repository rather than the code repository (upstream: the code
 repository), as `COORDINATION.md` Section 3 has it.
 
+### Stack gaps
+
+Upstream, material written in a Physlib or Mathlib name is prepared for PhyslibAlpha and deleted
+locally once a dependency bump pins it ("mirror, pin, delete"). Procyon's counterpart is the stack
+gap: code that stands in for a capability the shared EIC software lacks. It cannot be mirrored,
+because the upstream projects are not Python analysis code, so what an agent prepares is a
+declaration, not a contribution.
+
+The authoring prompt tells the agent to declare such code in `procyon/stack_gaps.yaml` of the code
+repository, as that repository's `analyses/README.md` defines, and to put one
+`<!--procyon-stack-gap:v1 {"id":"<gap-id>"}-->` line per declared gap in the PR body.
+`gh-safe-pr-create` refuses a malformed marker and requires none; `tests/pr_create_guard.py` holds
+that. The worker does nothing else with gaps: it never files a request, never edits the plans
+repository's `StackRequests/`, and has no stage that removes a stand-in. A delivered capability
+reaches an analysis through a plan amendment and the `bump` stage, like any other plan change.
+
 ## The environment a round runs in
 
 The upstream worker needs `elan` and `lake` on the host and maintains Lake build caches. None of

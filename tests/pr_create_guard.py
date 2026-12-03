@@ -83,6 +83,29 @@ check("and may be spaced", run(body(LINE, spaced))[0])
 two = MARKER + '\n<!--procyon-target:v1 {"analysis":"Inclusive/NCDIS","id":"T0.2"}-->'
 check("one marker per target: several are fine", run(body(LINE, two))[0])
 
+# --- the stack-gap marker: optional, but well-formed when present ----------------------------------
+GAP = '<!--procyon-stack-gap:v1 {"id":"scattered-electron-finder"}-->'
+check("a stack-gap marker beside the target marker: created", run(body(LINE, MARKER, GAP))[0])
+check(
+    "one per declared stand-in: several are fine", run(body(LINE, MARKER, GAP, GAP.replace("scattered", "tagged")))[0]
+)
+check("it may be spaced", run(body(LINE, MARKER, '<!--procyon-stack-gap:v1 { "id" : "event-shape" }-->'))[0])
+for why, bad in (
+    ("an id that is not lowercase words joined by hyphens", '<!--procyon-stack-gap:v1 {"id":"Electron_Finder"}-->'),
+    ("no id", "<!--procyon-stack-gap:v1 {}-->"),
+    ("another key", '<!--procyon-stack-gap:v1 {"id":"event-shape","home":"EICrecon"}-->'),
+    ("another schema version", '<!--procyon-stack-gap:v2 {"id":"event-shape"}-->'),
+    ("no end", '<!--procyon-stack-gap:v1 {"id":"event-shape"}'),
+):
+    created, err = run(body(LINE, MARKER, bad))
+    check(f"a stack-gap marker with {why}: refused", created, False)
+    check("and the refusal shows the format", '<!--procyon-stack-gap:v1 {"id":"<gap-id>"}-->' in err)
+check(
+    "a malformed one beside a good one still blocks",
+    run(body(LINE, MARKER, GAP, "<!--procyon-stack-gap:v1 {}-->"))[0],
+    False,
+)
+
 # --- the marker -----------------------------------------------------------------------------------
 created, err = run(body(LINE))
 check("no marker: refused", created, False)

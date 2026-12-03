@@ -66,6 +66,19 @@ with the plan's id and the target's id, both verbatim from the plan's analysis.y
 agents and the dup-sweeper recognize which plan target this PR implements."
 fi
 
+# 2b) A stack-gap marker is optional: only a PR that adds or changes a stand-in for something the
+#     shared EIC software lacks carries one (coordination contract §4). One that is there must be
+#     well-formed, because a human looks PRs up by it: `id` is the id the stand-in is declared under
+#     in procyon/stack_gaps.yaml, lowercase words joined by hyphens.
+body="$(pr_body_from_args "$@")"
+gap_markers="$(grep -oF '<!--procyon-stack-gap' <<<"$body" | wc -l || true)"
+gap_wellformed="$(grep -oE '<!--procyon-stack-gap:v1 \{[[:space:]]*"id"[[:space:]]*:[[:space:]]*"[a-z0-9]+(-[a-z0-9]+)*"[[:space:]]*\}-->' <<<"$body" | wc -l || true)"
+[[ "$gap_markers" -eq "$gap_wellformed" ]] \
+    || die "PR body has a malformed stack-gap marker. Write one line per declared stand-in, like:
+  <!--procyon-stack-gap:v1 {\"id\":\"<gap-id>\"}-->
+with the id it is declared under in procyon/stack_gaps.yaml. The marker requests nothing: asking an
+upstream project for the shared version is a human's decision and a human's act."
+
 # 3) Every PR description carries one standalone attribution line (AGENTS.md of the code repository):
 #    `Analysis: <Area>/<AnalysisName>`, or `Analysis: none`. The worker reads a PR's area from it.
 body="$(pr_body_from_args "$@")"
