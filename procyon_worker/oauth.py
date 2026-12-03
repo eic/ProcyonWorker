@@ -5,7 +5,7 @@ replacement. Two processes holding the same token can therefore race, and the lo
 credential the server has already retired. Everything here exists to make that safe:
 
   * an exclusive flock on the credential file serializes every rotation on one host, whoever starts it
-    (`procyon work --loop`, several isolated workers sharing one source file, or the Docker refresher);
+    (`procyon work --loop`, several isolated workers sharing one source file, or a dedicated refresher);
   * a rotated refresh token is persisted even when the rest of the response is unusable, so a retry
     never replays a token the server has already consumed;
   * a success marker enforces a minimum interval between rotations, and an attempt marker bounds how

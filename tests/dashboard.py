@@ -137,7 +137,7 @@ async def test_dashboard():
         await pilot.press("m")
         check("m cycles model auto->codex", app.model_dial == "codex")
         await pilot.press("s")
-        check("s toggles sandbox to bubble", app.bubble is True)
+        check("s does not turn the refused sandbox on", app.bubble is False)
 
         before = table.row_count
         await pilot.press("down")  # onto review (index 1)
@@ -172,14 +172,14 @@ async def test_dashboard():
     check("prefs file written under XDG_CONFIG_HOME", prefs_file.exists() and str(prefs_file).startswith(_CFGDIR))
     saved = json.loads(prefs_file.read_text())
     check("prefs persisted model=codex", saved.get("model") == "codex")
-    check("prefs persisted bubble=True", saved.get("bubble") is True)
+    check("prefs keep the sandbox off", saved.get("bubble") is False)
     check("prefs persisted user-chosen only=topology", saved.get("analysis_only") == "topology")
 
     app2 = tc._dashboard_app(CFG, loader=loader)
     async with app2.run_test() as pilot:
         await pilot.pause(0.05)
         check("restart restores model=codex", app2.model_dial == "codex")
-        check("restart restores sandbox=bubble", app2.bubble is True)
+        check("restart stays on the host", app2.bubble is False)
 
 
 async def test_cursor_before_load():
@@ -479,10 +479,10 @@ async def test_persistent_workers_view():
         tc.worker_manager.ensure_manager = old_ensure
 
 
-def test_dashboard_migrates_host_pref():
-    """The sandbox pref key was renamed host -> bubble when the default flipped to host. An old prefs
-    file (only the `host` key) must migrate as bubble = not host, so a user who was reviewing untrusted
-    PRs in bubble (host=false) is NOT silently un-sandboxed on upgrade. A present `bubble` key wins."""
+def test_dashboard_ignores_saved_sandbox_pref():
+    """The Bubble sandbox is refused in this fork, so no saved preference may turn it on: neither the
+    current `bubble` key nor the older `host` key (host=false was once the sandboxed default). A launch
+    with it on would only fail with the refusal."""
     cfgdir = tempfile.mkdtemp(prefix="procyon-prefs-mig-")
     old_xdg = os.environ.get("XDG_CONFIG_HOME")
     old_only = os.environ.pop("PROCYON_ANALYSIS_ONLY", None)
@@ -490,14 +490,12 @@ def test_dashboard_migrates_host_pref():
     os.environ["XDG_CONFIG_HOME"] = cfgdir
     try:
         cfg = SimpleNamespace(home=Path(cfgdir), state=Path(cfgdir) / "state", logdir=Path("/tmp/x"))
-        tc.save_dashboard_prefs(cfg, {"model": "auto", "host": False})  # old bubble default
-        check("old host=false migrates to bubble mode", tc._dashboard_app(cfg, loader=loader).bubble is True)
-        tc.save_dashboard_prefs(cfg, {"model": "auto", "host": True})  # old host toggle
-        check("old host=true migrates to host mode", tc._dashboard_app(cfg, loader=loader).bubble is False)
-        tc.save_dashboard_prefs(cfg, {"model": "auto", "bubble": True, "host": False})  # new key wins
-        check("new bubble key takes precedence over legacy host", tc._dashboard_app(cfg, loader=loader).bubble is True)
-        tc.save_dashboard_prefs(cfg, {"model": "auto"})  # neither key -> new host default
-        check("no sandbox pref defaults to host", tc._dashboard_app(cfg, loader=loader).bubble is False)
+        tc.save_dashboard_prefs(cfg, {"model": "auto", "bubble": True})
+        check("a saved bubble=true is ignored", tc._dashboard_app(cfg, loader=loader).bubble is False)
+        tc.save_dashboard_prefs(cfg, {"model": "auto", "host": False})  # the old sandboxed default
+        check("an old host=false is ignored", tc._dashboard_app(cfg, loader=loader).bubble is False)
+        tc.save_dashboard_prefs(cfg, {"model": "auto"})
+        check("no sandbox pref is the host", tc._dashboard_app(cfg, loader=loader).bubble is False)
     finally:
         os.environ.pop("PROCYON_ANALYSIS_ONLY", None)
         os.environ.pop("PROCYON_ANALYSIS_SKIP", None)
@@ -542,7 +540,7 @@ async def run_all():
     test_analysis_skip_parse()
     test_bare_cli_ignores_prefs()
     test_dashboard_uses_saved_pref()
-    test_dashboard_migrates_host_pref()
+    test_dashboard_ignores_saved_sandbox_pref()
     await test_skip_dashboard()
     await test_persistent_workers_view()
 

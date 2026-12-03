@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .agents import _shq
 from .config import Config, _only_label, _skip_label, analysis_areas, analysis_only, analysis_skip
-from .constants import ALLOWED_TASKS, KIND_BY_NAME, KIND_KEYS, MAX_OPEN_PRS, PROCYON
+from .constants import ALLOWED_TASKS, BUBBLE_REFUSAL, KIND_BY_NAME, KIND_KEYS, MAX_OPEN_PRS, PROCYON
 from .github import GitHub
 from .paths import entry_cmd
 from .quota import Quota, _read_json_file, quota_line
@@ -380,16 +380,9 @@ def _dashboard_app(cfg, loader=None):
             super().__init__()
             self.cfg = cfg
             self.model_dial = prefs["model"] if prefs.get("model") in MODELS else "auto"
-            # Migrate the pre-flip pref. Older dashboards persisted `host` (host=false was the old bubble
-            # default); when the new `bubble` key is absent, honour it as bubble = not host so an upgrade
-            # never silently un-sandboxes a user who was reviewing untrusted PRs in bubble. The stale `host`
-            # key is dropped the next time _save_prefs writes (it only emits `bubble`).
-            if "bubble" in prefs:
-                self.bubble = bool(prefs.get("bubble"))
-            elif "host" in prefs:
-                self.bubble = not bool(prefs.get("host"))
-            else:
-                self.bubble = False
+            # The sandbox is refused in this fork (constants.BUBBLE_REFUSAL), so the dial is fixed on the
+            # host whatever a saved preference says; _save_prefs then writes it back as off.
+            self.bubble = False
             self.sel = 0
             self.expanded = set()
             self.areas = None
@@ -710,9 +703,8 @@ def _dashboard_app(cfg, loader=None):
         def action_toggle_sandbox(self) -> None:
             if self.view == "workers":
                 return
-            self.bubble = not self.bubble
-            self._render_status()
-            self._save_prefs()
+            # Refused, not toggled: a launch with the sandbox on would only fail with this message.
+            self.notify(BUBBLE_REFUSAL, title="sandbox stays on the host", severity="warning", timeout=15)
 
         def _save_prefs(self) -> None:
             # Persist the analysis dials only when the operator set them via [o]/[x]; a transient

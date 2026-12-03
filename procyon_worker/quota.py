@@ -2129,8 +2129,9 @@ class Quota:
 
           * macOS, where the login Keychain is the store and any file beside it shares the operator's one
             refresh token — rotating it would log out their interactive claude;
-          * a credential with no real refresh token, which is exactly what a worker MIRROR is. The Docker
-            deployment strips it on purpose and runs one dedicated refresher; the worker must not race it.
+          * a credential with no real refresh token, which is exactly what a worker MIRROR is. A
+            deployment with one dedicated refresher (scripts/oauth_refresh_loop.py) strips it on purpose;
+            the worker must not race that refresher.
 
         `force` is for the case where the stored expiry said the token was fine and the endpoint said
         otherwise. Both paths are rate-limited by markers beside the credential, shared across every
@@ -2228,7 +2229,7 @@ class Quota:
         token): renewal runs CLAUDE_REFRESH_SKEW_S ahead of expiry, so a token this close to lapsing means
         the renewal just failed. Launching anyway spends a round that ends in a 401 once the token
         lapses, because the agent holds no refresh token of its own. A worker whose source is renewed by
-        something else (an interactive `claude`, the Docker refresher) keeps launching as before; the
+        something else (an interactive `claude`, a dedicated refresher) keeps launching as before; the
         pacer cannot know when that renewal will come."""
         if sys.platform == "darwin" or os.environ.get("PROCYON_AUTO_REFRESH") != "1":
             return None

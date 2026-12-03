@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import NoReturn
 
 from .config import worker_id
-from .constants import AGENTS, ALLOWED_TASKS, ROUND_TIMEOUT
+from .constants import AGENTS, ALLOWED_TASKS, BUBBLE_REFUSAL, ROUND_TIMEOUT
 from .paths import HERE, ensure_ssl_cert_file, entry_cmd, self_argv, self_env
 from .quota import parse_pace_curve
 from .round import signal_group
@@ -281,6 +281,10 @@ class WorkerSpec:
     def from_dict(raw: dict, index: int) -> WorkerSpec:
         if not isinstance(raw, dict):
             raise WorkersError(f"workers[{index}] must be a table")
+        # `bubble = true` was never a key of this file, but it is the obvious way to write the request,
+        # so it gets the same answer as `sandbox = "bubble"` below rather than "unknown field".
+        if raw.get("bubble") is True:
+            raise WorkersError(f"workers[{index}].bubble: {BUBBLE_REFUSAL}")
         unknown = sorted(set(raw) - _WORKER_KEYS)
         if unknown:
             raise WorkersError(f"workers[{index}] has unknown field(s): {', '.join(unknown)}")
@@ -297,8 +301,10 @@ class WorkerSpec:
         if bad_tasks:
             raise WorkersError(f"workers[{index}].only has unknown task(s): {', '.join(bad_tasks)}")
         sandbox = _string(raw.get("sandbox", "host"), f"workers[{index}].sandbox")
-        if sandbox not in ("host", "bubble"):
-            raise WorkersError(f"workers[{index}].sandbox must be 'host' or 'bubble'")
+        if sandbox == "bubble":
+            raise WorkersError(f"workers[{index}].sandbox: {BUBBLE_REFUSAL}")
+        if sandbox != "host":
+            raise WorkersError(f"workers[{index}].sandbox must be 'host'")
         restart = _string(raw.get("restart", "always"), f"workers[{index}].restart")
         if restart not in ("always", "on-failure", "never"):
             raise WorkersError(f"workers[{index}].restart must be 'always', 'on-failure', or 'never'")
@@ -1838,11 +1844,12 @@ def add_dashboard_worker(
             if config.exists():
                 raise
             specs = []
+        if bubble:
+            raise WorkersError(BUBBLE_REFUSAL)
         spec = WorkerSpec(
             id=next_worker_id(specs),
             agent=agent,
             only=(only,) if only else (),
-            sandbox="bubble" if bubble else "host",
             analysis_only=analysis_only,
             analysis_skip=tuple(part.strip() for part in (analysis_skip or "").split(",") if part.strip()),
         )
@@ -2222,7 +2229,10 @@ def add_workers_parser(subparsers) -> None:
     add.add_argument("--agent", choices=AGENTS, default="auto", help="agent for each round (default: auto)")
     add.add_argument("--only", default="", help="comma-separated work phases (default: full cascade)")
     add.add_argument(
-        "--sandbox", choices=("host", "bubble"), default="host", help="where eligible phases run (default: host)"
+        "--sandbox",
+        choices=("host", "bubble"),
+        default="host",
+        help="where eligible phases run (default: host). `bubble` is refused: the sandbox is not available yet",
     )
     add.add_argument(
         "--ignore-quota",

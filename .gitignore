@@ -1,16 +1,13 @@
 # Runtime state — not part of the worker's source.
-# (Host authoring uses checkouts/; --bubble rounds run inside a container.)
+# (Rounds work in a per-worker clone of the code repository under checkouts/.)
 /checkouts/
 /state/
 /logs/
 
-# Local Docker Compose options (may contain operator-specific configuration).
-/.env
-
 # Legacy local Screen assignments; `procyon workers import workers.conf` migrates these.
 /workers.conf
 
-# Python bytecode (procyon is a single-file script; tests import it).
+# Python bytecode.
 __pycache__/
 *.pyc
 
@@ -18,5 +15,5 @@ __pycache__/
 /dist/
 *.egg-info/
 
-# uv lockfile — generated for the single-file script, not source.
+# uv lockfile — generated locally, not source.
 /uv.lock

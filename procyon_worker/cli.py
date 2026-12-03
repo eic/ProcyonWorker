@@ -58,11 +58,13 @@ from .config import (
 from .constants import (
     AGENTS,
     ALLOWED_TASKS,
+    BUBBLE_REFUSAL,
     CLAIMS,
     EX_NOPROGRESS,
     OPENROUTER_MODELS,
     PR_TASKS,
     PROCYON,
+    SANDBOX_ENV,
     WORK_TASKS,
 )
 from .github import GitHub, shared_claims_granted
@@ -232,15 +234,15 @@ def add_work_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--bubble",
         action="store_true",
-        help="run eligible code and review agents inside the Bubble sandbox, with scoped "
-        "credentials and network, instead of directly on the host. Progress reports remain "
-        "on the host (default: run on the host)",
+        help="NOT AVAILABLE YET, and refused: run eligible code and review agents inside the Bubble "
+        "sandbox instead of directly on the host. The sandbox has not been adapted for Procyon "
+        "(see docs/sandbox.md); every round runs on the host",
     )
     p.add_argument(
         "--host",
         action="store_true",
         help="DEPRECATED, now the default: the agent already runs directly on the host, so this "
-        "is a no-op that only warns. Pass --bubble to run inside the sandbox instead",
+        "is a no-op that only warns",
     )
     p.add_argument(
         "--stream",
@@ -656,6 +658,8 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "usage":
         return cmd_usage(args)
     if cmd in ("work", "_round"):
+        # First of all, before any other argument is weighed: the sandbox is refused in this fork.
+        refuse_bubble(getattr(args, "bubble", False))
         only = resolve_tasks(getattr(args, "only", []), getattr(args, "skip", []))
         prs = resolve_pr_targets(getattr(args, "pr", []))
         raise_on_untargetable_tasks(prs, only)
@@ -790,14 +794,24 @@ def cmd_status(args) -> int:
     return 1 if sv.github_failed else 0
 
 
+def refuse_bubble(flag: bool = False) -> None:
+    """Die with BUBBLE_REFUSAL when the Bubble sandbox was asked for, by `--bubble` or by
+    $PROCYON_SANDBOX=bubble. `host` (or unset) is the only mode this fork runs; any other value of
+    the variable is an error rather than a silent fall-back to the host."""
+    raw = (os.environ.get(SANDBOX_ENV) or "").strip().lower()
+    if raw not in ("", "host", "bubble"):
+        raise Die(f"${SANDBOX_ENV} must be 'host' (the default) or 'bubble' (got {raw!r})")
+    if flag or raw == "bubble":
+        raise Die(BUBBLE_REFUSAL)
+
+
 def cmd_work(args, *, only: list[str], agent: str, one_round: bool, prs: tuple[int, ...] = ()) -> int:
-    # --host used to opt OUT of the bubble sandbox; running on the host is now the default, so the flag
-    # is a no-op we only warn about. --bubble is the way to opt back INTO the sandbox.
+    # Before anything else: the sandbox is refused in this fork, however it was asked for.
+    refuse_bubble(getattr(args, "bubble", False))
+    # --host used to opt OUT of the bubble sandbox; running on the host is now the default (and here
+    # the only mode), so the flag is a no-op we only warn about.
     if getattr(args, "host", False):
-        warn_red(
-            "--host is now the default (the agent runs directly on the host); it is a no-op. "
-            "Pass --bubble to run inside the sandbox instead"
-        )
+        warn_red("--host is now the default (the agent runs directly on the host); it is a no-op")
     author_model = getattr(args, "author_model", None)
     author_effort = getattr(args, "author_effort", None)
     resolved_author_fallback_model = getattr(args, "resolved_author_fallback_model", None)

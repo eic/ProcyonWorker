@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Single-writer OAuth refresher for an unattended Procyon Docker worker.
+"""Single-writer OAuth refresher for an unattended Procyon worker.
+
+Upstream runs this as a service beside its Docker worker; this fork ships no image, and the script is
+kept for an operator who wants one process to own the rotation of a credential file that several
+workers mirror.
 
 The rotation itself lives in `procyon_worker.oauth`, shared with the pacer's own auto-refresh so
 there is exactly one implementation of single-use-token handling. This file is the daemon around it:
@@ -17,7 +21,7 @@ from pathlib import Path
 
 try:
     from procyon_worker import oauth
-except ModuleNotFoundError:  # installed standalone (Docker) — the checkout is the script's grandparent
+except ModuleNotFoundError:  # run as a bare script — the checkout is the script's grandparent
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from procyon_worker import oauth
 

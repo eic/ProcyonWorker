@@ -137,7 +137,6 @@ try:
         id="maximal",
         agent="codex",
         only=("analysis", "review"),
-        sandbox="bubble",
         ignore_quota=True,
         auto_refresh=True,
         analysis_only="RepresentationTheory",
@@ -211,7 +210,6 @@ try:
         managed=True,
         agent="codex",
         only=["review"],
-        sandbox="bubble",
         spec_hash="old",
     )
     desired_spec = wm.WorkerSpec(id="snapshot", agent="claude")
@@ -265,7 +263,6 @@ try:
                         "enabled": True,
                         "agent": "claude",
                         "only": ["analysis", "fix", "fix-ci"],
-                        "sandbox": "bubble",
                         "analysis_only": "RepresentationTheory",
                         "analysis_skip": ["Algebra"],
                         "analysis_extra_identities": ["maintainer"],
@@ -316,7 +313,7 @@ worker2 — running
 
 worker3 — backing off
   phases:   analysis, fix, fix-ci
-  agent:    claude · bubble sandbox
+  agent:    claude · host sandbox
   pacing:   normal · curve 50%@1h
   analysis: RepresentationTheory
             skip: Algebra

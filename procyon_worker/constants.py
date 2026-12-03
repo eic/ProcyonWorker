@@ -292,13 +292,14 @@ SANDBOX_DEFAULT = {t: True for t in WORK_TASKS}
 # around a Lean toolchain image. That path has not been adapted or run for Procyon, where the round
 # itself has to start the container its plan pins. Every way of asking for it is refused with this one
 # message, before any work starts: the `--bubble` flag, PROCYON_SANDBOX=bubble, `sandbox = "bubble"`
-# in workers.toml (and `workers add --bubble` / `--sandbox bubble`), and the dashboard's [b] toggle.
+# (or `bubble = true`) in workers.toml, `workers add --sandbox bubble`, and the dashboard's [s] toggle.
+SANDBOX_ENV = "PROCYON_SANDBOX"
 BUBBLE_REFUSAL = (
     "the bubble sandbox is not available in the Procyon worker yet: bubble is built around a Lean "
     "toolchain image, and that path has not been adapted or run for Procyon, where a round has to "
-    "start the container its plan pins. Rounds run on the host with your credentials; drop --bubble "
-    '(and unset PROCYON_SANDBOX, and remove `sandbox = "bubble"` from workers.toml). '
-    "See docs/upstream.md and docs/sandbox.md."
+    "start the container its plan pins. Rounds run on the host with your credentials: drop --bubble, "
+    'unset PROCYON_SANDBOX, and remove `sandbox = "bubble"` from workers.toml. '
+    "See docs/sandbox.md."
 )
 
 

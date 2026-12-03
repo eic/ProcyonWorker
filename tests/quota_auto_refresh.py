@@ -160,7 +160,7 @@ try:
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 
-# 3) The Docker shape: the source is itself a stripped mirror, maintained by the dedicated single-writer
+# 3) The dedicated-refresher shape: the source is itself a stripped mirror, maintained by the single-writer
 #    refresher. The worker must not race it, so there is nothing here it may spend.
 tmp = Path(tempfile.mkdtemp())
 try:
