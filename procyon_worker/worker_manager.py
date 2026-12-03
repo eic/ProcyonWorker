@@ -35,7 +35,7 @@ from .paths import HERE, ensure_ssl_cert_file, entry_cmd, self_argv, self_env
 from .quota import parse_pace_curve
 from .round import signal_group
 from .runtime_status import STATUS_ENV, drain_marker, read_json, update_status
-from .update_check import installed_version, restart_pending
+from .update_check import CACHE_NAME, installed_version, restart_pending, update_available
 
 CONFIG_VERSION = 1
 DEFAULT_INTERVAL = 2.0
@@ -1614,6 +1614,11 @@ def _manager_line(online: bool, remote: dict | None) -> str:
     return "manager: offline"
 
 
+def update_cache_path() -> Path:
+    """Where the PyPI update check caches its answer: one file per machine state directory."""
+    return workers_state_dir() / CACHE_NAME
+
+
 def _worker_status_lines(
     config: Path,
     snapshots: list[dict],
@@ -1621,8 +1626,20 @@ def _worker_status_lines(
     *,
     width: int,
     remote: dict | None = None,
+    update: str | None = None,
 ) -> list[str]:
     lines = [_manager_line(online, remote), f"config:  {config}"]
+    if update:
+        lines.extend(
+            textwrap.wrap(
+                update,
+                width=max(width, 40),
+                initial_indent="update:  ",
+                subsequent_indent=" " * 9,
+                break_long_words=False,
+                break_on_hyphens=False,
+            )
+        )
     if not snapshots:
         return [*lines, "", "workers: none"]
 
@@ -1682,6 +1699,7 @@ def print_worker_status(config: Path, *, as_json: bool = False) -> bool:
     snapshots = worker_snapshots(specs)
     online = manager_request("ping")
     remote = None if online else remote_manager()
+    update = update_available(update_cache_path())
     if as_json:
         print(
             json.dumps(
@@ -1689,6 +1707,7 @@ def print_worker_status(config: Path, *, as_json: bool = False) -> bool:
                     "manager": online,
                     "remote_manager": remote,
                     "config": str(config),
+                    "update": dataclasses.asdict(update) if update else None,
                     "workers": snapshots,
                 },
                 indent=2,
@@ -1696,7 +1715,9 @@ def print_worker_status(config: Path, *, as_json: bool = False) -> bool:
         )
     else:
         width = shutil.get_terminal_size(fallback=(100, 24)).columns
-        lines = _worker_status_lines(config, snapshots, bool(online), width=width, remote=remote)
+        lines = _worker_status_lines(
+            config, snapshots, bool(online), width=width, remote=remote, update=update.message() if update else None
+        )
         print("\n".join(lines))
     # A drained worker is down on purpose, exactly like a disabled one.
     healthy = bool(online or remote) and all(

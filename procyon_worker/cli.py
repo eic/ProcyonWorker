@@ -139,6 +139,7 @@ environment (flags win; full reference linked below):
   PROCYON_AUTO_REFRESH=1 same as --auto-refresh (renew an expired Claude token; see --auto-refresh)
   PROCYON_CLAUDE_NO_WEEKLY_CAP=1 same as --claude-no-weekly-cap (this account has no weekly cap)
   PROCYON_CLAUDE_WEEKLY_SCOPE  pace the weekly on this model-scoped cap (e.g. Fable), not the overall
+  PROCYON_NO_UPDATE_CHECK=1 never check PyPI for a newer release (workers status, the dashboard)
   PROCYON_ACCOUNT        default for --account (require a specific Codex account)
   CLAUDE_CONFIG_DIR      Claude config/credential source
                          (account switching, where the creds live in a file)

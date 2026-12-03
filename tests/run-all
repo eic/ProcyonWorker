@@ -28,6 +28,9 @@ unset PROCYON_AUTO_REFRESH PROCYON_QUOTA_IGNORE PROCYON_CLAUDE_NO_WEEKLY_CAP \
   PROCYON_CLAUDE_CREDIT_GUARD_PCT PROCYON_CLAUDE_ALLOW_CREDITS \
   PROCYON_RESET_STAGGER_S PROCYON_RESET_OFFSET_S \
   CLAUDE_REFRESH_SKEW_S VIRTUAL_ENV
+# Never ask PyPI from a test: `workers status` and the dashboard would otherwise check for an update.
+# tests/update_check.py turns it back on with a stub fetch.
+export PROCYON_NO_UPDATE_CHECK=1
 
 # stdlib-only python tests, run with the uv-provided interpreter
 RUN_STDLIB=(

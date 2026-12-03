@@ -1,17 +1,16 @@
 [build-system]
-requires = ["hatchling>=1.27", "hatch-vcs"]
+requires = ["hatchling>=1.27", "hatch-vcs", "hatch-fancy-pypi-readme"]
 build-backend = "hatchling.build"
 
 [project]
 name = "procyon-worker"
-dynamic = ["version"]
+dynamic = ["version", "readme"]
 description = "Autonomous worker for eic/Procyon: launches AI coding agents that implement, repair and review ePIC analysis workflows"
-readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [{ name = "Wouter Deconinck" }]
-keywords = ["epic", "eic", "physics-analysis", "snakemake", "reproducibility", "ai-agents", "automation"]
+keywords = ["epic", "eic", "physics-analysis", "snakemake", "reproducibility", "ai-agents", "claude", "codex", "automation"]
 classifiers = [
     "Development Status :: 2 - Pre-Alpha",
     "Environment :: Console",
@@ -38,6 +37,19 @@ Homepage = "https://github.com/eic/ProcyonWorker"
 Documentation = "https://github.com/eic/ProcyonWorker/tree/main/docs"
 Source = "https://github.com/eic/ProcyonWorker"
 Issues = "https://github.com/eic/ProcyonWorker/issues"
+Changelog = "https://github.com/eic/ProcyonWorker/releases"
+
+# The PyPI description is the README, with its relative links (docs/...) made absolute, since PyPI
+# renders the text on its own and a relative link there leads nowhere.
+[tool.hatch.metadata.hooks.fancy-pypi-readme]
+content-type = "text/markdown"
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.fragments]]
+path = "README.md"
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '\]\((?!https?://|#|mailto:)([^)]+)\)'
+replacement = '](https://github.com/eic/ProcyonWorker/blob/main/\1)'
 
 [tool.hatch.version]
 source = "vcs"
