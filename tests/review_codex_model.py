@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Codex and Kiro review policy is independent from the authoring profile.
+"""The review model is the engine's business, except for Kiro's exact pin.
 
-Only $PROCYON_REVIEW_CODEX_MODEL is forwarded to the engine; authoring model
-overrides must leave its default/fallback policy untouched.
+Authoring model overrides never reach a review. The upstream worker also forwarded
+$PROCYON_REVIEW_CODEX_MODEL as `--codex-model`; the `procyon-review` command defines no such flag, so
+nothing is forwarded for Codex here and the engine's own default and fallback stand. Kiro reviews
+carry an exact `--kiro-model`, which the command does define.
 """
 
 import os
@@ -26,16 +28,6 @@ def check(name, cond):
 
 
 # --- the pure decision helper -----------------------------------------------------------------------
-f = agents._codex_review_model_override
-os.environ.pop("PROCYON_REVIEW_CODEX_MODEL", None)
-check("unset -> None", f("codex") is None)
-os.environ["PROCYON_AUTHORING_CODEX_MODEL"] = "author-only"
-check("authoring override does not affect review", f("codex") is None)
-os.environ["PROCYON_REVIEW_CODEX_MODEL"] = "gpt-5.6-terra"
-check("set + codex -> value", f("codex") == "gpt-5.6-terra")
-check("set + claude -> None (not a codex reviewer)", f("claude") is None)
-check("set + 'claude,codex' -> value", f("claude,codex") == "gpt-5.6-terra")
-
 k = agents._kiro_review_model
 os.environ.pop("PROCYON_REVIEW_KIRO_MODEL", None)
 os.environ["PROCYON_AUTHORING_KIRO_MODEL"] = "claude-opus-5"
@@ -64,17 +56,17 @@ os.environ["PROCYON_REVIEW_ENGINE_DIR"] = str(tmp / "engine")  # skip the engine
 w = types.SimpleNamespace(cfg=types.SimpleNamespace(state=tmp / "state", store_dir=tmp / "store"))
 opts = types.SimpleNamespace()
 
+# (The bubble sandbox is refused before a round reaches this; the command it would run is kept, and
+# kept free of flags the engine does not define.)
 os.environ.pop("PROCYON_REVIEW_CODEX_MODEL", None)
 agents.review_in_bubble(w, 470, "abc123", "codex", opts)
-check("bubble: unset -> no --codex-model, engine default stands", "--codex-model" not in captured["inner"])
+check("bubble: no --codex-model, engine default stands", "--codex-model" not in captured["inner"])
 check("bubble: codex reviewer still seeds codex creds", captured["cred"] == "codex")
 
 os.environ["PROCYON_REVIEW_CODEX_MODEL"] = "gpt-5.6-terra"
 agents.review_in_bubble(w, 470, "abc123", "codex", opts)
-check("bubble: set -> --codex-model gpt-5.6-terra forwarded", "--codex-model gpt-5.6-terra" in captured["inner"])
-
-agents.review_in_bubble(w, 470, "abc123", "claude", opts)
-check("bubble: claude reviewer -> no codex flag even when set", "--codex-model" not in captured["inner"])
+check("bubble: the upstream variable is not forwarded", "--codex-model" not in captured["inner"])
+check("bubble: no flag the engine removed", "--no-upstream" not in captured["inner"])
 
 agents.review_in_bubble(w, 470, "abc123", "kiro", opts)
 check("bubble: Kiro exact model is forwarded", "--kiro-model claude-opus-5" in captured["inner"])

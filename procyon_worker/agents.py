@@ -94,8 +94,8 @@ def resolve_authoring_profile(
 ) -> AuthoringProfile:
     """Resolve CLI > provider environment > committed default, without user CLI config.
 
-    `PROCYON_CODEX_MODEL` remains a deprecated authoring-only fallback. Reviews
-    deliberately use `PROCYON_REVIEW_CODEX_MODEL` instead.
+    `PROCYON_CODEX_MODEL` remains a deprecated authoring-only fallback. It never reaches a review:
+    the review engine chooses its own Codex model.
     """
 
     cli_model = cli_model.strip() if cli_model else None
@@ -1501,12 +1501,6 @@ def run_in_bubble(
     return rc
 
 
-def _codex_review_model_override(reviewers: str) -> str | None:
-    """Independent review-model override, or None for the engine's own policy."""
-    m = os.environ.get("PROCYON_REVIEW_CODEX_MODEL")
-    return m if (m and "codex" in [r.strip() for r in reviewers.split(",")]) else None
-
-
 def _kiro_review_model(reviewers: str) -> str | None:
     """Exact Kiro review model, independent of authoring model policy."""
     if "kiro" not in [r.strip() for r in reviewers.split(",")]:
@@ -1520,10 +1514,10 @@ def review_in_bubble(w: Worker, pr: int, head: str, reviewers: str, opts: RoundO
     """Run the procyon-review engine INSIDE bubble — a hard container boundary around an engine that
     reads an untrusted PR diff and runs a model on it (and, once review gains tool use, runs that
     model's tools). The repo-scoped proxy can't reach a second repo, so we pre-stage everything the
-    engine would otherwise fetch and run it OFFLINE: the engine itself, the analysis, and the review
-    store are host→container mounts; `--no-sync` makes the engine archive review records to the mounted
-    outbox but NOT push (the bubble can't reach ProcyonData) — do_review drains that outbox to
-    ProcyonData host-side afterwards. The only traffic that
+    engine would otherwise fetch and run it OFFLINE: the engine itself, the plans, and the review
+    store are host→container mounts; `--no-sync` keeps the engine from pushing anything anywhere but
+    the PR. (This path is refused with the rest of the bubble sandbox and has not been adapted: the
+    plans mount is the plans repository's main, not the commit the PR pins.) The only traffic that
     crosses the boundary is the engine's Procyon code clone + PR API + scoreboard post (all scoped to
     Procyon, already allowed by the proxy) and the reviewer model's provider egress. The engine has no
     Python deps, so we run the mounted source with the image's python3 — no uvx/uv/PyPI.
@@ -1544,22 +1538,19 @@ def review_in_bubble(w: Worker, pr: int, head: str, reviewers: str, opts: RoundO
     store = cfg.store_dir
     store.mkdir(parents=True, exist_ok=True)
     mounts = [f"{engine_dir}:/opt/engine:ro", f"{plans_dir}:/opt/analysis:ro", f"{store}:/opt/review-store:rw"]
-    # No --rubrics-sha/--shadow (they'd re-fetch ProcyonReview), and --no-upstream: nothing the
-    # reuse rubric compares against is staged in the container.
+    # No --rubrics-sha/--shadow (they'd re-fetch ProcyonReview).
     # run_in_bubble prefixes `env PATH=… `, so the inner command must start with an executable, not the
     # `cd` shell builtin — carry the engine on PYTHONPATH instead of cwd (cwd is irrelevant: the engine
     # uses --repo-dir for its files and an absolute temp workdir).
 
-    cm = _codex_review_model_override(reviewers)
-    codex_flag = f" --codex-model {shlex.quote(cm)}" if cm else ""  # operator override; else engine default
     km = _kiro_review_model(reviewers)
     kiro_flag = f" --kiro-model {shlex.quote(km)}" if km else ""
     inner = (
         "env PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/opt/engine python3 -m runner.cli "
         f"{pr} --repo {PROCYON} --repo-dir /opt/engine --plans-dir /opt/analysis "
-        f"--no-upstream --no-sync --store /opt/review-store --post "
+        f"--no-sync --store /opt/review-store --post "
         f"--max-rounds-per-day {REVIEW_DAILY_CAP} "  # one value drives the survey prefilter + engine
-        f"--reviewer {reviewers} --expect-head {head} --submitted-by {me()}{codex_flag}{kiro_flag}"
+        f"--reviewer {reviewers} --expect-head {head} --submitted-by {me()}{kiro_flag}"
     )
     if km:
         # The review engine creates another clean reviewer HOME. Seed this

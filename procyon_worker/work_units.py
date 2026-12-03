@@ -7,10 +7,8 @@ import hashlib
 import json
 import os
 import random
-import re
 import shutil
 import subprocess
-import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,7 +16,6 @@ from pathlib import Path
 from . import salvage
 from .agents import (
     AuthoringProfile,
-    _codex_review_model_override,
     _kiro_review_model,
     fetch_git_source,
     fetch_ref,
@@ -66,7 +63,7 @@ from .constants import (
     SANDBOX_DEFAULT,
 )
 from .fix_context import fix_round_subs
-from .github import GitHub, GitHubError, ensure_fork, gh_run, me
+from .github import GitHub, GitHubError, ensure_fork, me
 from .intentions import claimed_avoid_list
 from .paths import HERE
 from .plans_pin import bump_branch, bump_decision
@@ -918,7 +915,9 @@ def do_review(w: Worker, sv: Survey, c: Candidate, opts: RoundOpts, bubble: bool
             rc = review_in_bubble(w, pr, head, reviewers, opts)
         else:
             logf = w.cfg.logdir / f"review-{pr}-{time.strftime('%Y%m%d-%H%M%S')}.log"
-            cm = _codex_review_model_override(reviewers)  # operator override; else the engine default
+            # Only flags the `procyon-review` command defines (tests/review_sync_failure.py holds the
+            # list). The upstream worker also forwarded a Codex model with --codex-model, which that
+            # command has never defined; the engine's own Codex policy stands.
             km = _kiro_review_model(reviewers)
             rc = run_to_logfile(
                 [
@@ -939,7 +938,6 @@ def do_review(w: Worker, sv: Survey, c: Candidate, opts: RoundOpts, bubble: bool
                     str(REVIEW_DAILY_CAP),
                     "--submitted-by",
                     me(),
-                    *(["--codex-model", cm] if cm else []),
                     *(["--kiro-model", km] if km else []),
                 ],
                 logf,
@@ -968,21 +966,7 @@ def do_review(w: Worker, sv: Survey, c: Candidate, opts: RoundOpts, bubble: bool
             # in fact posted, contradicting the "errored Nx without posting a verdict" message.
             w.counters.write(errkey, 0)
             clear_review_failure(w.cfg.state, pr)
-            # The engine archived this round's records to <store>/outbox but did NOT push (--no-sync).
-            # Publish them to ProcyonData with the host's creds. The posted scoreboard is the live
-            # auto-merge verdict; ProcyonData is the analytics/provenance archive, so a sync failure is
-            # visible and non-lossy but must not turn a successfully posted review into failed work.
-            srv = _sync_review_outbox(w, pr)
-            if srv != 0:
-                # A push-capable host hit an archive outage (auth, network, remote, or local checkout).
-                # Keep the records for the next review's whole-outbox retry and warn, but continue the
-                # successful review path: the scoreboard already landed and can drive auto-merge.
-                warn_red(
-                    f"review #{pr}: review posted and counts for auto-merge, but publishing its "
-                    f"analytics/provenance records to ProcyonData FAILED — records kept in "
-                    f"{w.cfg.store_dir / 'outbox'}. This archive failure is NOT charged to the PR; "
-                    f"check the host's git/gh credentials. A later review retries the whole outbox."
-                )
+            _sync_review_outbox(w, pr)  # nothing to publish here; see its docstring
             if c.contest:
                 # The engine advanced replies_through in the new scoreboard (the durable per-reply
                 # watermark); rs.bust below re-fetches it, so this contest won't re-fire once the 👀
@@ -1032,65 +1016,15 @@ def do_review(w: Worker, sv: Survey, c: Candidate, opts: RoundOpts, bubble: bool
 
 
 def _sync_review_outbox(w: Worker, pr: int) -> int:
-    """Drain the worker's review outbox into ProcyonData using the host's gh/git creds. Reviews run
-    with --no-sync (a bubble can't push to ProcyonData), so the host publishes here. Returns the
-    engine rc: nonzero means the push failed after archive.sync's retries (the outbox is preserved
-    write-if-absent, so a later round re-drains it). An empty outbox is a no-op — a round that
-    produced no new records is not a publish failure."""
-    outbox = w.cfg.store_dir / "outbox"
-    if not outbox.is_dir() or not any(p.is_file() for p in outbox.rglob("*")):
-        return 0
-    # A contributor without write access to ProcyonData cannot push archive records there. The review
-    # itself already counts through its posted scoreboard; retain the records locally for a future
-    # contributor-publishing path without treating archival as operational review state.
-    # The maintainer's identity returns push=true, so the sync below runs and a genuine outage still
-    # surfaces loudly. A failed/ambiguous check falls through to the sync (preserving the loud-fail).
-    perm = gh_run(["gh", "api", "repos/eic/ProcyonData", "--jq", ".permissions.push"])
-    if perm.returncode == 0 and perm.stdout.strip() == "false":
-        log(
-            f"  review #{pr}: no write access to ProcyonData — review posted and counts for "
-            f"auto-merge; analytics/provenance records kept in {outbox}"
-        )
-        return 0
-    eng = os.environ.get("PROCYON_REVIEW_ENGINE_DIR")  # a local engine checkout, for pre-merge tests
-    if eng:
-        argv = [
-            sys.executable,
-            str(Path(eng) / "runner" / "cli.py"),
-            str(pr),
-            "--sync-only",
-            "--store",
-            str(w.cfg.store_dir),
-        ]
-    else:
-        argv = [
-            "uvx",
-            "--from",
-            f"git+https://github.com/{REVIEW}",
-            "procyon-review",
-            str(pr),
-            "--sync-only",
-            "--store",
-            str(w.cfg.store_dir),
-        ]
-    # The sync echoes a full `$ …python …/archive.py sync --store … --data-dir …` command line and a
-    # "synced N file(s)" line. Capture it so that noise stays out of the main log, surfacing only a
-    # one-line summary; keep the detail in a subsidiary file only when the sync FAILS (the diagnosable case).
-    if os.environ.get("PROCYON_STREAM"):
-        return subprocess.run(argv).returncode
-    p = subprocess.run(argv, capture_output=True, text=True)
-    if p.returncode == 0:
-        m = re.search(r"synced (\d+) file", (p.stdout or "") + (p.stderr or ""))
-        log(f"  review #{pr}: synced {m.group(1) if m else '?'} record(s) to ProcyonData")
-    else:
-        logf = w.cfg.logdir / f"sync-{pr}-{time.strftime('%Y%m%d-%H%M%S')}.log"
-        try:
-            w.cfg.logdir.mkdir(parents=True, exist_ok=True)
-            logf.write_text((p.stdout or "") + (p.stderr or ""))
-            log(f"  review #{pr}: ProcyonData sync FAILED (rc={p.returncode}); detail → {logf}")
-        except OSError:
-            log(f"  review #{pr}: ProcyonData sync FAILED (rc={p.returncode})")
-    return p.returncode
+    """Publish the review's archive records: a no-op here, always 0.
+
+    Upstream, the engine wrote a record of every round to `<store>/outbox` and this drained the outbox
+    into the project's data repository after the review had posted. Procyon has no data repository,
+    and its review engine archives nothing unless it is run with `--archive` (which the worker does
+    not pass), so there is no outbox to drain and nowhere to push one. The posted scoreboard is the
+    whole result of a review. The call site is kept so that an archive can be wired back in here if a
+    data repository is ever created."""
+    return 0
 
 
 def _refund_infra_failure(w, c, label: str, charged: tuple[str, ...]) -> None:

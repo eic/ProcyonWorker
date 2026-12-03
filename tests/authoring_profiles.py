@@ -126,7 +126,6 @@ try:
     os.environ["PROCYON_CODEX_MODEL"] = "legacy-author"
     legacy = tc.resolve_authoring_profile("codex")
     check("legacy variable remains authoring fallback", legacy.model, "legacy-author")
-    check("legacy variable does not pin review", tc._codex_review_model_override("codex"), None)
     check("legacy authoring model disables automatic fallback", legacy.fallback_model, None)
     os.environ.pop("PROCYON_CODEX_MODEL")
     os.environ.pop("PROCYON_AUTHORING_CODEX_EFFORT")
