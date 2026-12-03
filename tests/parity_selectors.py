@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Selector parity harness (plan milestone 3b).
+"""Selector parity harness.
 
-Checks the riskiest jq→Python ports — the pure-over-the-PR-list selectors that don't depend on the
-per-PR scoreboard ledger — by running the EXACT round.sh jq strings against a snapshot of `gh pr list`
-and comparing to procyon's Python classifications. Ledger-dependent kinds (review/fix/abandon) are
-validated separately by live behavior; this harness covers the mechanical list filtering.
+Checks the selectors that are pure over the PR list — the ones that don't depend on the per-PR
+scoreboard ledger — by running an independent jq statement of each against a snapshot of
+`gh pr list` and comparing to procyon's Python classifications. (Upstream, the jq strings were the
+ones of the shell script the worker was ported from; the build signal's here is rewritten for the
+checks Procyon's CI reports, see tests/build_status_rollup.py.) Ledger-dependent kinds (review/fix)
+are not covered; this harness covers the mechanical list filtering.
 
 Usage:
   tests/parity_selectors.py            # live-fetch a snapshot from GitHub, compare
@@ -45,12 +47,21 @@ except tc.Die:
     ME = "procyon-ci-placeholder"
 PROCYON = tc.PROCYON
 
-# jq mirror of PRInfo.from_json's build signal: the commit STATUS (a StatusContext with
-# context=="build", carrying `state`) is the sole authority — that is what branch protection and the
-# merge gate read. A check-run is never consulted (it reflects a JOB's outcome, which can go red on a
-# transient hiccup while the authoritative status is green). Binds $b to the list of build state
-# strings; callers append the predicate.
-BUILD_STATES = '([.statusCheckRollup[]? | select(.context=="build") | .state]) as $b '
+# jq mirror of PRInfo.from_json's build signal, written independently of survey.build_signal: the
+# gating checks of the head (`build`, `analyses`, `reproduce` and `reproduce (...)`), a check run read
+# by its conclusion (none yet = PENDING) and a commit status by its state. Binds $b to the list of
+# {n: name, s: state}; callers append the predicate.
+BUILD_STATES = (
+    "([.statusCheckRollup[]? | objects"
+    ' | (if .__typename=="StatusContext" or (.__typename==null and .context!=null)'
+    '     then {n:.context, s:(.state // "PENDING")}'
+    '     else {n:.name, s:(if (.conclusion // "")=="" then "PENDING" else .conclusion end)} end)'
+    ' | select(.n=="build" or .n=="analyses" or .n=="reproduce" or ((.n // "")|startswith("reproduce (")))'
+    " ]) as $b "
+)
+# Green: a `build` entry exists, every `build` entry is SUCCESS, and every other gating entry is
+# SUCCESS or was not run.
+GREEN = '(any($b[]; .n=="build") and all($b[]; .s=="SUCCESS" or (.n!="build" and (.s=="SKIPPED" or .s=="NEUTRAL"))))'
 
 
 def jq(data, expr, args=None):
@@ -88,10 +99,10 @@ def run_checks(data, label):
         if not ok:
             fails += 1
 
-    # n_reviewable: non-draft AND the authoritative build signal is SUCCESS (non-empty, all SUCCESS).
+    # n_reviewable: non-draft AND the head is green.
     check(
         "reviewable*",
-        '.[] | select(.isDraft|not) | select(%s | ($b|length)>0 and (all($b[]; .=="SUCCESS")))' % BUILD_STATES,
+        ".[] | select(.isDraft|not) | select(%s | %s)" % (BUILD_STATES, GREEN),
         [p.number for p in prs if not p.is_draft and p.build_success],
     )
 
@@ -110,21 +121,28 @@ def run_checks(data, label):
         [p.number for p in prs if not p.is_draft and is_tended(p) and p.mergeable == "CONFLICTING"],
     )
 
-    # fix-ci: tended, authoritative build signal FAILED-ish, but NOT a bump PR (those go to bump).
+    # fix-ci: tended, a gating check FAILED-ish, but NOT a bump PR (those go to bump).
     fail_set = '"FAILURE","ERROR","TIMED_OUT","CANCELLED","STARTUP_FAILURE","ACTION_REQUIRED"'
     check(
         "fix-ci",
-        '.[] | select(%s) | select(.headRefName|startswith("bump-mathlib/")|not) '
-        "| select(%s | any($b[]; . | IN(%s)))" % (tended, BUILD_STATES, fail_set),
-        [p.number for p in prs if is_tended(p) and p.build_failed and not p.head_ref.startswith("bump-mathlib/")],
+        '.[] | select(%s) | select(.headRefName|startswith("bump-plans/")|not) '
+        "| select(%s | any($b[]; .s | IN(%s)))" % (tended, BUILD_STATES, fail_set),
+        [p.number for p in prs if is_tended(p) and p.build_failed and not p.head_ref.startswith("bump-plans/")],
     )
 
-    # bump: a bump-mathlib PR (bot-authored) whose authoritative build is red.
+    # bump: a bump-plans PR whose head is red.
     check(
-        "bump (bump-mathlib)",
-        '.[] | select(.headRefName|startswith("bump-mathlib/")) '
-        "| select(%s | any($b[]; . | IN(%s)))" % (BUILD_STATES, fail_set),
-        [p.number for p in prs if p.head_ref.startswith("bump-mathlib/") and p.build_failed],
+        "bump (bump-plans)",
+        '.[] | select(.headRefName|startswith("bump-plans/")) '
+        "| select(%s | any($b[]; .s | IN(%s)))" % (BUILD_STATES, fail_set),
+        [p.number for p in prs if p.head_ref.startswith("bump-plans/") and p.build_failed],
+    )
+
+    # Green and red never overlap, in either implementation.
+    check(
+        "green and red",
+        ".[] | select(%s | %s and any($b[]; .s | IN(%s)))" % (BUILD_STATES, GREEN, fail_set),
+        [p.number for p in prs if p.build_success and p.build_failed],
     )
 
     return fails

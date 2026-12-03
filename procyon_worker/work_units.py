@@ -68,7 +68,7 @@ from .constants import (
 )
 from .fix_context import fix_round_subs
 from .github import GitHub, GitHubError, ensure_fork, gh_run, me
-from .intentions import administrative_hold_avoid_list, claimed_avoid_list
+from .intentions import claimed_avoid_list
 from .paths import HERE
 from .plans_pin import bump_branch, bump_decision
 from .quota import CLAUDE_SPEND_JOURNAL_ENV, Quota, _unavail_reason, claude_spend_journal, mirror_creds
@@ -190,7 +190,7 @@ def throttle_review(sv: Survey, opts, *, now: float | None = None) -> None:
 
     The queue depth is measured BEFORE the age filter, so `--review-min-queue 3` means "three PRs are
     awaiting review", the quantity the operator sees, rather than "three are old enough yet".
-    A PR whose `build` status carries no readable timestamp has no known waiting time and is left
+    A PR whose checks carry no readable timestamp has no known waiting time and is left
     alone (fail-open): the alternative is a worker that silently never reviews it.
     """
     min_queue = getattr(opts, "review_min_queue", 0) or 0
@@ -1355,20 +1355,18 @@ def do_analysis(w, sv, c, opts, bubble) -> int:
         if raw_areas and not areas:  # every known area is skipped — nothing to author (vs. an empty fetch)
             raise NoProgress(f"analysis: every area is in --analysis-skip ({', '.join(skip)}) — nothing to author")
         only = random.choice(areas) if areas else "any"
-        log(f"→ PLANS area: {only} (auto-picked from {len(areas)} areas, skipping {len(skip)})")
+        log(f"→ analysis area: {only} (auto-picked from {len(areas)} areas, skipping {len(skip)})")
     elif only not in ("any", "") and only in skip:  # --analysis-only wins over an overlapping skip
-        log(f"→ PLANS area: {only} (--analysis-only overrides --analysis-skip)")
+        log(f"→ analysis area: {only} (--analysis-only overrides --analysis-skip)")
     # Never tell the agent to avoid the very area it's pinned to (a contradiction); the pinned area is
     # already excluded from the auto pick above, so this only matters for an explicit --analysis-only.
     skip_str = ", ".join(a for a in skip if a != only) or "none"
-    # Administrative holds are binding, including for the holder's own workers, and fail closed.
-    # Ordinary cross-contributor claims remain cooperative, fail-open, and optional.
-    hold_area = None if only in ("any", "") else only
-    blocks = [administrative_hold_avoid_list(w.gh, hold_area)]
-    if only not in ("any", ""):
-        if respect_claims():
-            blocks.append(claimed_avoid_list(w.gh, only))
-    claimed_str = "\n".join(block for block in blocks if block != "none") or "none"
+    # Intentions of other contributors are cooperative, fail-open, and optional. They are read for
+    # a pinned area only; with no area pinned the prompt has the agent read the board for the plan
+    # it settles on.
+    claimed_str = "none"
+    if only not in ("any", "") and respect_claims():
+        claimed_str = claimed_avoid_list(w.gh, only)
     refs = w.cfg.state / "refs"
     if not fetch_ref(PLANS, refs / "analysis"):
         raise Die(f"fetch {PLANS} failed")

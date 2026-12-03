@@ -158,7 +158,6 @@ def test_analysis():
     os.environ.pop("PROCYON_PUSH_EXPECT", None)
     os.environ["PROCYON_PUSH_EXPECT"] = "stale"  # must be popped by do_analysis (create-only on the fork)
     tc.work_units.ensure_fork = lambda: FORK
-    tc.work_units.administrative_hold_avoid_list = lambda *_args: "none"
 
     # A real review checkout, so the round exercises the BUNDLED path rather than the fallback:
     # stage_rubrics only produces a bundle when it finds rubrics to concatenate.
@@ -206,10 +205,12 @@ def test_analysis():
     check("analysis: prompt encourages cross-analysis prerequisites", "Follow prerequisites across analyses" in prompt)
     check(
         "analysis: switched target checks its own intention board",
-        '--label "analysis/<target-analysis>"' in prompt,
+        "gh issue list --repo eic/ProcyonAnalyses --state open --label intention" in prompt,
     )
-    check("analysis: claim follows the actual target", "author/<target-analysis>/<slug>" in prompt)
-    check("analysis: marker follows the actual target", '"focus":"<target-analysis>"' in prompt)
+    check("analysis: claim follows the actual target", "author/<Area>/<AnalysisName>/<target-id>" in prompt)
+    check(
+        "analysis: marker follows the actual target", '"analysis":"<Area>/<AnalysisName>","id":"<target-id>"' in prompt
+    )
     check("analysis: switched PR records its consumer", "Consumer analysis: <designated-analysis>" in prompt)
     check(
         "analysis: impossible target stops without a fictional report",

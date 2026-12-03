@@ -76,6 +76,7 @@ RUN_STDLIB=(
   open_pr_pages.py
   pace_curve.py
   plans_pin.py
+  pr_create_guard.py
   pr_targeting.py
   prompt_wrapper_paths.py
   provider_usage.py

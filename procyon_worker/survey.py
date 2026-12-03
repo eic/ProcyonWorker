@@ -73,22 +73,112 @@ class Counters:
 
 BUILD_FAIL = {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACTION_REQUIRED"}
 
+# The checks of a head that decide whether it is green. The code repository's `ci` workflow reports
+# them as check runs: `build` (lint, tests, layout and the plans pin), `analyses` (which analyses
+# exist), and one `reproduce (<Area>/<AnalysisName>)` per implemented analysis, or a single skipped
+# `reproduce` when there is none.
+BUILD_CHECK = "build"
+ANALYSES_CHECK = "analyses"
+REPRODUCE_CHECK = "reproduce"
+# Conclusions of a gating check other than `build` that are not a failure and not a wait.
+_CHECK_NOT_RUN = {"SKIPPED", "NEUTRAL"}
+
+
+def gating_check(name: str) -> bool:
+    """Is `name` one of the checks the build signal reads?"""
+    return name in (BUILD_CHECK, ANALYSES_CHECK, REPRODUCE_CHECK) or name.startswith(f"{REPRODUCE_CHECK} (")
+
+
+def build_signal(rollup: list, *, truncated: bool = False) -> tuple[bool, bool, int | None]:
+    """(build_success, build_failed, build_status_at) of a head, from GitHub's checks on it.
+
+    `rollup` is the head's statusCheckRollup in `gh --json` shape. Only the gating checks are read;
+    a check run by its `conclusion` (none yet = still running) and a commit status by its `state`,
+    told apart by `__typename` and, where an older `gh` omits it, by their disjoint keys. This is
+    how the review engine reads the same list (`runner/checks.py` in the review repository).
+
+      failed   any gating entry concluded in BUILD_FAIL. One red `reproduce` is enough: its
+               analysis's committed tables are not what the code produces.
+      success  a `build` entry exists, every `build` entry is SUCCESS, and every other gating entry
+               is SUCCESS or was not run (the skipped `reproduce` of a repository with no analysis).
+      neither  anything else: no `build` yet, a gating check still running, or a state this does
+               not know. The head waits; a verdict is never invented from nothing.
+
+    `truncated` says GitHub held more checks than were fetched; an unseen check could be the red
+    one, so such a head is never called green. The timestamp is the latest completion among the
+    gating entries: the moment the head became green, when it is."""
+    states: list[tuple[str, str]] = []
+    stamps: list[int] = []
+    for c in rollup or []:
+        if not isinstance(c, dict):
+            continue
+        kind = c.get("__typename")
+        is_status = kind == "StatusContext" or (kind is None and c.get("context") is not None)
+        name = c.get("context") if is_status else c.get("name")
+        if not isinstance(name, str) or not gating_check(name):
+            continue
+        if is_status:
+            state, at = c.get("state"), c.get("startedAt")  # gh spells a status's createdAt `startedAt`
+        else:
+            state, at = c.get("conclusion"), c.get("completedAt")
+        states.append((name, state.upper() if isinstance(state, str) and state else "PENDING"))
+        stamp = _parse_iso8601(at)
+        if stamp is not None:
+            stamps.append(stamp)
+    failed = any(state in BUILD_FAIL for _, state in states)
+    success = (
+        not truncated
+        and any(name == BUILD_CHECK for name, _ in states)
+        and all(state == "SUCCESS" or (name != BUILD_CHECK and state in _CHECK_NOT_RUN) for name, state in states)
+    )
+    return success, failed, max(stamps, default=None)
+
+
 TARGET_MARKER_RE = re.compile(r"<!--procyon-target:v1 (\{[^}]*\})-->")
 
 TARGET_ID_RE = re.compile(r'"id"\s*:\s*"([^"]+)"')
 
+# The standalone attribution line every PR description carries (AGENTS.md of the code repository):
+# `Analysis: <Area>/<AnalysisName>`, or `Analysis: none` for work that serves no single plan.
+ANALYSIS_LINE_RE = re.compile(r"^[ \t]*Analysis:[ \t]*(\S+)[ \t]*\r?$", re.M)
+_PLAN_ID_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9_.-]*)/[A-Za-z0-9][A-Za-z0-9_.-]*$")
+
+
+def plan_area(plan_id: str) -> str | None:
+    """The area of a plan id `<Area>/<AnalysisName>`: the part before the slash. None if it is not
+    a plan id."""
+    m = _PLAN_ID_RE.match(plan_id) if isinstance(plan_id, str) else None
+    return m.group(1) if m else None
+
 
 def target_marker_focuses(body: str) -> tuple[str, ...]:
-    """Concrete analysis focuses in target markers; all/auto are scopes, not analysis area names."""
+    """The areas of the plans named by the target markers in a PR body. A marker's `analysis` is a
+    plan id, `<Area>/<AnalysisName>` (COORDINATION.md §4); its area is the part before the slash."""
     focuses: set[str] = set()
-    for match in TARGET_MARKER_RE.finditer(body):
+    for match in TARGET_MARKER_RE.finditer(body or ""):
         try:
-            focus = json.loads(match.group(1)).get("focus")
+            area = plan_area(json.loads(match.group(1)).get("analysis"))
         except (AttributeError, TypeError, ValueError):
             continue
-        if isinstance(focus, str) and focus not in ("", "any", "auto"):
-            focuses.add(focus)
+        if area:
+            focuses.add(area)
     return tuple(sorted(focuses))
+
+
+def analysis_line_area(body: str) -> str | None:
+    """What a PR body's `Analysis:` line says about its area: the area of the plan it names, "" for
+    `Analysis: none`, and None when there is no such line or it names nothing recognisable (so the
+    caller falls back to the markers). Several lines must agree, or the answer is None."""
+    found: set[str] = set()
+    for value in ANALYSIS_LINE_RE.findall(body or ""):
+        if value == "none":
+            found.add("")
+            continue
+        area = plan_area(value)
+        if area is None:
+            return None
+        found.add(area)
+    return found.pop() if len(found) == 1 else None
 
 
 @dataclass(frozen=True)
@@ -105,12 +195,15 @@ class PRInfo:
     build_failed: bool
     author_is_bot: bool = False  # a GitHub App / bot author (e.g. the review bot's bump PRs)
     title: str = ""
-    target_focuses: tuple[str, ...] = ()  # synchronous fallback while the derived analysis label is pending
-    labels: tuple[str, ...] = ()  # label names carried by the PR (the status pipeline + analysis area)
-    # When the authoritative `build` status was posted for THIS head (epoch seconds), i.e. the instant
-    # the PR became reviewable — so "awaiting review since" is exactly this, and a new push resets it
-    # with the head's new status. None when no `build` status carries a readable timestamp. Read off
-    # the rollup we already fetch, so it costs no extra GitHub call.
+    target_focuses: tuple[str, ...] = ()  # areas of the plans its target markers name
+    # The area its `Analysis:` line declares: "" for `Analysis: none`, None when the body has no
+    # readable line (see analysis_line_area).
+    analysis_area: str | None = None
+    labels: tuple[str, ...] = ()  # label names carried by the PR (the status pipeline)
+    # When the last gating check of THIS head completed (epoch seconds), i.e. the instant the PR
+    # became reviewable — so "awaiting review since" is exactly this, and a new push resets it with
+    # the head's new checks. None when no gating check carries a readable timestamp. Read off the
+    # rollup we already fetch, so it costs no extra GitHub call.
     build_status_at: int | None = None
     # GitHub's own clock on the PR, carried so ReviewState can tell whether anything about it has
     # changed since it last read its comments (see ReviewState.observe). Free in the query we already
@@ -119,25 +212,16 @@ class PRInfo:
 
     @staticmethod
     def from_json(d: dict) -> PRInfo:
-        rollup = d.get("statusCheckRollup") or []
         head_owner = (d.get("headRepositoryOwner") or {}).get("login", "")
-        # The required `build` signal is a commit STATUS (a StatusContext with context=="build",
-        # carrying `state`), posted by the trusted sandboxed-build workflow — that is exactly what
-        # branch protection and the merge gate read. We read ONLY that status, never a check-run. A
-        # check-run reflects a JOB's outcome, which can go red on a transient INFRA / status-report
-        # hiccup while the authoritative `build` status is green — the false-red that once routed a
-        # green PR to fix-ci and wedged it. (The sandboxed-build job used to be named `build`, so its
-        # check-run collided with this status context; Procyon#1156 renamed it to `sandboxed-build`, so
-        # no check-run named `build` exists at all now.) A PR with no `build` status yet is pending —
-        # neither success nor failed — and simply waits for the trusted build to post.
-        build_states = [c.get("state") for c in rollup if c.get("context") == "build"]
-        # `gh` normalizes a StatusContext's createdAt to `startedAt`, so this is when the build status
-        # was posted. With several `build` contexts the LATEST is when the head became fully green.
-        posted = [_parse_iso8601(c.get("startedAt")) for c in rollup if c.get("context") == "build"]
+        build_success, build_failed, build_status_at = build_signal(
+            d.get("statusCheckRollup") or [], truncated=bool(d.get("checksTruncated"))
+        )
+        body = d.get("body") or ""
         return PRInfo(
             number=d["number"],
             title=d.get("title", ""),
-            target_focuses=target_marker_focuses(d.get("body", "")),
+            target_focuses=target_marker_focuses(body),
+            analysis_area=analysis_line_area(body),
             head_oid=d.get("headRefOid", ""),
             head_ref=d.get("headRefName", ""),
             head_owner=head_owner,
@@ -146,10 +230,10 @@ class PRInfo:
             mergeable=d.get("mergeable", "UNKNOWN"),
             author=(d.get("author") or {}).get("login", ""),
             author_is_bot=bool((d.get("author") or {}).get("is_bot")),
-            build_success=bool(build_states) and all(s == "SUCCESS" for s in build_states),
-            build_failed=any(s in BUILD_FAIL for s in build_states),
+            build_success=build_success,
+            build_failed=build_failed,
             labels=tuple((lb.get("name") or "") for lb in (d.get("labels") or [])),
-            build_status_at=max([t for t in posted if t is not None], default=None),
+            build_status_at=build_status_at,
             updated_at=str(d.get("updatedAt") or ""),
         )
 
@@ -313,26 +397,23 @@ def analysis_open_count(prs: list[PRInfo], only: str, skip: list[str]) -> int:
     """Count open analysis PRs in the current authoring scope.
 
     ``only`` is the survey's normalized value: a concrete area, ``auto`` (a random eligible area
-    will be selected later), or ``any`` (all eligible areas). For a concrete area, only its exact
-    ``analysis/<area>`` focus counts and --analysis-only wins over an overlapping skip. Derived area
-    labels are authoritative when present; a concrete synchronous target-marker focus
-    is the fallback during label lag. ``analysis/none`` is not analysis work, while an Unknown label
-    or an unresolved ``analysis/`` branch counts in every scope so the safety limit cannot fail open.
-    A PR is counted once.
+    will be selected later), or ``any`` (all eligible areas). For a concrete area, only a PR of that
+    area counts, and --analysis-only wins over an overlapping skip.
+
+    A PR's area is what its description says: the `Analysis: <Area>/<AnalysisName>` line names the
+    plan, and the area is the part before the slash. `Analysis: none` is not analysis work and
+    counts in no scope (a `plans.lock` bump, work on the shared library). A body without a readable
+    line falls back to the areas of its target markers. A PR that declares nothing but sits on an
+    ``analysis/`` branch is analysis work of unknown area and counts in every scope, so the safety
+    limit cannot fail open. A PR is counted once.
     """
 
     def focuses(p: PRInfo) -> set[str] | None:
-        labels = {label for label in p.labels if label.startswith("analysis/")}
-        areas = labels - {"analysis/", "analysis/none", "analysis/Unknown"}
-        if areas:
-            return {label.removeprefix("analysis/") for label in areas}
-        if "analysis/Unknown" in labels:
-            return None
-        if "analysis/none" in labels:
-            return set()
+        if p.analysis_area is not None:
+            return {p.analysis_area} if p.analysis_area else set()
         if p.target_focuses:
             return set(p.target_focuses)
-        if not labels and p.head_ref.startswith("analysis/"):
+        if p.head_ref.startswith("analysis/"):
             return None  # analysis work whose area is unknown: count conservatively in every scope
         return set()
 

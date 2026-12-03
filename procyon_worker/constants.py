@@ -151,15 +151,14 @@ GH_INROUND_WAIT = int(os.environ.get("PROCYON_GH_INROUND_WAIT", "900"))  # cap o
 GH_SECONDARY_BASE = 60  # first secondary-limit sleep when no Retry-After is given (then exponential)
 
 # Transient GitHub failures: a 5xx from the API gateway, or a response that died mid-body. Distinct
-# from a rate limit — nothing is throttling us, the request simply did not survive. The survey's
-# opening `gh pr list` asks for statusCheckRollup over every open PR, which takes ~10s server-side and
-# is answered with an HTTP 504 often enough to abort whole rounds. A retry a few seconds later almost
-# always lands, so these get a short in-place retry (see gh_run) rather than costing a round.
-# The open-PR survey that opens every round. It used to be one `gh pr list --limit 200` carrying
-# statusCheckRollup, whose cost grew with the number of open PRs: at ~100 PRs it took ~10s server-side
-# against a GraphQL gateway that gives up around 11, and past 200 PRs it would have started silently
-# dropping the rest. The survey pages instead, so the cost of any ONE request is fixed by the page size
-# no matter how large the project grows, and no page is anywhere near the gateway's patience.
+# from a rate limit — nothing is throttling us, the request simply did not survive. A retry a few
+# seconds later almost always lands, so these get a short in-place retry (see gh_run) rather than
+# costing a round.
+# The open-PR survey that opens every round is paged, so the cost of any ONE request is fixed by the
+# page size no matter how many PRs are open, and nothing past a limit is silently dropped. Each PR
+# carries the checks of its head (github._OPEN_PRS_QUERY); in the upstream project one unpaged request
+# of that shape over ~100 PRs ran close to the GraphQL gateway's timeout, so if a page is slow here,
+# make it smaller.
 OPEN_PR_PAGE = int(os.environ.get("PROCYON_OPEN_PR_PAGE", "100"))  # PRs per request (GitHub's maximum)
 
 OPEN_PR_MAX_PAGES = int(os.environ.get("PROCYON_OPEN_PR_MAX_PAGES", "100"))  # refuse to loop forever

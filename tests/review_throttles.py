@@ -5,12 +5,13 @@ awaiting it, `--review-min-age M` leaves a PR alone until it has been awaiting r
 Both are expert-only knobs that may only ever REMOVE review candidates, so the properties that matter
 are: off by default (the whole worker behaves exactly as before), never touching another stage, the
 queue depth measured BEFORE the age filter (so "at least N awaiting review" means what an operator
-reads off the dashboard), and fail-OPEN on a PR whose `build` status carries no readable timestamp —
+reads off the dashboard), and fail-OPEN on a PR whose checks carry no readable timestamp —
 an unknown waiting time must not make a worker silently never review it.
 
-`build_status_at` is where the waiting time comes from: `gh` normalizes a StatusContext's createdAt to
-`startedAt`, so it is the instant the authoritative `build` status was posted for THIS head — which is
-also the instant the PR became reviewable, and it resets when a push moves the head.
+`build_status_at` is where the waiting time comes from: the latest completion among the head's gating
+checks (a check run's `completedAt`; for a commit status, `gh` normalizes createdAt to `startedAt`) —
+which is the instant the PR became reviewable, and it resets when a push moves the head. The cases
+here use a `build` commit status; tests/build_status_rollup.py covers the check runs.
 
 Exit 0 = all cases agree; 1 = a mismatch.
 """

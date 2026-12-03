@@ -86,8 +86,8 @@ def _resolve_claims_repo() -> str:
         log(f"claims: no writable claim namespace ({e}) — rounds will proceed unclaimed")
         return CLAIMS
     log(
-        f"claims: {fork} (your fork — de-duplicating within your own fleet; the shared namespace "
-        f"{CLAIMS} opens on your first merged {PROCYON} PR)"
+        f"claims: {fork} (your fork — de-duplicating within your own fleet; this account cannot push "
+        f"to a shared namespace {CLAIMS}, which does not exist yet)"
     )
     return fork
 
@@ -391,12 +391,17 @@ def gh_run(argv: list[str], *, cwd: Path | None = None, max_wait: int = GH_INROU
 # ============================================================================
 
 
-# The survey's open-PR page. Only the fields PRInfo reads, and for the head's status ONLY the commit
-# status contexts — never a check run. That distinction is load-bearing and predates this query: a
-# check-run reflects a job's outcome and can go red on an infra hiccup while the authoritative `build`
-# status is green (see PRInfo.from_json). `statusCheckRollup` mixes both and costs an order of
-# magnitude more; `commits(last:1)` is the head, whose status is the one that gates the PR.
-_OPEN_PRS_QUERY = """query($owner:String!,$repo:String!,$n:Int!,$cursor:String){
+# The survey's open-PR page. Only the fields PRInfo reads. The head's checks come from its
+# statusCheckRollup, check runs and commit statuses both: the code repository's CI reports `build` and
+# `reproduce (...)` as the check runs of a workflow and posts no commit status, so there is nothing
+# narrower to ask for (see survey.build_signal for how the list is read). `commits(last:1)` is the
+# head. The upstream worker asked for the commit statuses alone because the rollup was the expensive
+# part of this request on a repository with a hundred open PRs; if this query starts to time out,
+# lower $PROCYON_OPEN_PR_PAGE.
+CHECKS_PER_PR = 100  # a head holding more checks than this is never read as green (checksTruncated)
+
+_OPEN_PRS_QUERY = (
+    """query($owner:String!,$repo:String!,$n:Int!,$cursor:String){
   repository(owner:$owner,name:$repo){
     pullRequests(states:OPEN,first:$n,after:$cursor,orderBy:{field:CREATED_AT,direction:ASC}){
       pageInfo{hasNextPage endCursor}
@@ -405,11 +410,17 @@ _OPEN_PRS_QUERY = """query($owner:String!,$repo:String!,$n:Int!,$cursor:String){
         headRepositoryOwner{login} headRepository{name}
         author{login __typename}
         labels(first:50){totalCount nodes{name}}
-        commits(last:1){nodes{commit{status{contexts{context state createdAt}}}}}
+        commits(last:1){nodes{commit{statusCheckRollup{contexts(first:%d){totalCount nodes{
+          __typename
+          ... on CheckRun{name status conclusion completedAt}
+          ... on StatusContext{context state createdAt}
+        }}}}}}
       }
     }
   }
 }"""
+    % CHECKS_PER_PR
+)
 
 
 def _pr_json_from_graphql(node: dict) -> dict:
@@ -419,9 +430,11 @@ def _pr_json_from_graphql(node: dict) -> dict:
     Only the spellings gh normalizes need translating: it flattens `labels`/`contexts` out of their
     connections, renames a status context's `createdAt` to `startedAt`, and reports a Bot author as
     `is_bot` with an `app/`-prefixed login rather than as a bare `__typename`. Nothing downstream reads
-    the prefix, but matching gh exactly is what lets the two paths be compared field for field."""
+    the prefix, but matching gh exactly is what lets the two paths be compared field for field.
+    `checksTruncated` is ours: the head holds more checks than the query fetched."""
     commits = (node.get("commits") or {}).get("nodes") or [{}]
-    status = ((commits[0] or {}).get("commit") or {}).get("status") or {}
+    contexts = (((commits[0] or {}).get("commit") or {}).get("statusCheckRollup") or {}).get("contexts") or {}
+    checks = [c for c in (contexts.get("nodes") or []) if isinstance(c, dict)]
     author = node.get("author") or {}
     is_bot = author.get("__typename") == "Bot"
     login = author.get("login", "")
@@ -435,9 +448,23 @@ def _pr_json_from_graphql(node: dict) -> dict:
         "author": {"login": f"app/{login}" if is_bot and login else login, "is_bot": is_bot},
         "labels": list((node.get("labels") or {}).get("nodes") or []),
         "statusCheckRollup": [
-            {"context": c.get("context"), "state": c.get("state"), "startedAt": c.get("createdAt")}
-            for c in (status.get("contexts") or [])
+            {
+                "__typename": "StatusContext",
+                "context": c.get("context"),
+                "state": c.get("state"),
+                "startedAt": c.get("createdAt"),
+            }
+            if c.get("__typename") == "StatusContext"
+            else {
+                "__typename": "CheckRun",
+                "name": c.get("name"),
+                "status": c.get("status"),
+                "conclusion": c.get("conclusion"),
+                "completedAt": c.get("completedAt"),
+            }
+            for c in checks
         ],
+        "checksTruncated": contexts.get("totalCount", 0) > len(checks),
     }
 
 
@@ -452,18 +479,14 @@ class GitHub:
         """Every open PR, paged, in the same shape `gh pr list --json` returns (so PRInfo.from_json
         reads either).
 
-        This is the query that opens every round, and `gh pr list` is the wrong shape for it at any
-        size. It asks for `statusCheckRollup` — every check run and status context on every PR's head —
-        when the survey reads exactly one thing out of that rollup: the `build` commit status. The
-        rollup made one request whose server-side cost grew with the project, until at ~100 open PRs it
-        ran ~10s against a gateway that gives up around 11 and failed about a quarter of the time. Its
-        `--limit` was the other half of the problem: a limit is a silent truncation, so past it the
-        survey would have started quietly missing PRs, which is worse than failing.
+        This is the query that opens every round. `gh pr list --limit N` is the wrong shape for it:
+        a limit is a silent truncation, so past it the survey would start quietly missing PRs, which
+        is worse than failing, and one request for every open PR has a server-side cost that grows
+        with the project until the gateway gives up on it.
 
-        Asking for the status contexts alone puts a page of 100 at ~3s, and paging puts a ceiling on
-        what any ONE request costs, independent of how many PRs are open. The work still grows with the
-        project, but it grows as more small requests rather than as one request drifting towards a
-        timeout, and each page is retried on its own (see gh_run)."""
+        Paging puts a ceiling on what any ONE request costs, independent of how many PRs are open. The
+        work still grows with the project, but it grows as more small requests rather than as one
+        request drifting towards a timeout, and each page is retried on its own (see gh_run)."""
         owner, _, name = self.repo.partition("/")
         out: list[dict] = []
         seen: set[int] = set()

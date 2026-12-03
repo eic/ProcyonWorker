@@ -30,10 +30,25 @@ def check(name, got, want):
     print(f"[{'OK ' if ok else 'BAD'}] {name}: got {got!r} want {want!r}")
 
 
-def node(number, *, build=None, author="kim", bot=False, labels=("awaiting-review",), draft=False):
-    """One PR as the GraphQL query returns it. `build` is (state, createdAt) for the head's `build`
-    commit status, or None for a head that has posted no status at all."""
-    contexts = [] if build is None else [{"context": "build", "state": build[0], "createdAt": build[1]}]
+def check_run(name, conclusion, completed):
+    status = "COMPLETED" if conclusion else "IN_PROGRESS"
+    return {
+        "__typename": "CheckRun",
+        "name": name,
+        "status": status,
+        "conclusion": conclusion,
+        "completedAt": completed,
+    }
+
+
+def node(
+    number, *, build=None, extra=(), total=None, author="kim", bot=False, labels=("awaiting-review",), draft=False
+):
+    """One PR as the GraphQL query returns it. `build` is (conclusion, completedAt) for the head's
+    `build` check run (conclusion None = still running), or None for a head with no check at all;
+    `extra` is further rollup nodes, and `total` overrides the count GitHub says it holds."""
+    contexts = ([] if build is None else [check_run("build", *build)]) + list(extra)
+    rollup = {"contexts": {"totalCount": len(contexts) if total is None else total, "nodes": contexts}}
     return {
         "number": number,
         "title": f"PR {number}",
@@ -47,7 +62,7 @@ def node(number, *, build=None, author="kim", bot=False, labels=("awaiting-revie
         "updatedAt": "2026-09-17T01:00:00Z",
         "author": {"login": author, "__typename": "Bot" if bot else "User"},
         "labels": {"nodes": [{"name": n} for n in labels]},
-        "commits": {"nodes": [{"commit": {"status": {"contexts": contexts} if contexts else None}}]},
+        "commits": {"nodes": [{"commit": {"statusCheckRollup": rollup if contexts else None}}]},
     }
 
 
@@ -74,11 +89,30 @@ class FakeGH(tc.GitHub):
 
 
 # --- the shape PRInfo receives ---------------------------------------------
-gh = FakeGH([page([node(1, build=("SUCCESS", "2026-09-09T02:34:16Z"), labels=("awaiting-review", "analysis/X"))])])
-pr = tc.PRInfo.from_json(gh.open_prs()[0])
+gh = FakeGH([page([node(1, build=("SUCCESS", "2026-09-09T02:34:16Z"), labels=("awaiting-review", "keep"))])])
+raw = gh.open_prs()[0]
+pr = tc.PRInfo.from_json(raw)
 check("a green head reads as build_success", (pr.build_success, pr.build_failed), (True, False))
-check("the build status timestamp survives", pr.build_status_at, 1788921256)
-check("labels come out of their connection", pr.labels, ("awaiting-review", "analysis/X"))
+check("the build check's completion time survives", pr.build_status_at, 1788921256)
+check("labels come out of their connection", pr.labels, ("awaiting-review", "keep"))
+check(
+    "a check run arrives in gh's --json shape",
+    raw["statusCheckRollup"],
+    [check_run("build", "SUCCESS", "2026-09-09T02:34:16Z")],
+)
+check("a complete list is not marked truncated", raw["checksTruncated"], False)
+check(
+    "the query asks for the head's checks, of both kinds",
+    all(
+        s in tc.github._OPEN_PRS_QUERY
+        for s in (
+            "statusCheckRollup{contexts(first:",
+            "... on CheckRun{name status conclusion completedAt}",
+            "... on StatusContext{context state createdAt}",
+        )
+    ),
+    True,
+)
 # The freshness key ReviewState reads is carried by this query and nothing else: if it stops arriving,
 # every per-PR comment read silently falls back to the plain TTL and the survey goes linear again.
 check("the PR's updatedAt survives into PRInfo", pr.updated_at, "2026-09-17T01:00:00Z")
@@ -88,19 +122,42 @@ check(
     ("head1", "branch-1", "kim", "Procyon"),
 )
 
-for state, want in (("FAILURE", (False, True)), ("ERROR", (False, True)), ("PENDING", (False, False))):
-    gh = FakeGH([page([node(2, build=(state, "2026-09-09T02:34:16Z"))])])
+for state, want in (("FAILURE", (False, True)), ("TIMED_OUT", (False, True)), (None, (False, False))):
+    gh = FakeGH([page([node(2, build=(state, "2026-09-09T02:34:16Z" if state else None))])])
     pr = tc.PRInfo.from_json(gh.open_prs()[0])
-    check(f"a {state} build reads as (success, failed)", (pr.build_success, pr.build_failed), want)
+    check(f"a {state or 'running'} build reads as (success, failed)", (pr.build_success, pr.build_failed), want)
 
-# A head with no status yet is PENDING, never failed — it is waiting for the trusted build to post.
+# A head with no check yet is PENDING, never failed — it is waiting for CI to report.
 gh = FakeGH([page([node(3)])])
 pr = tc.PRInfo.from_json(gh.open_prs()[0])
 check(
-    "no status yet is neither green nor red",
+    "no check yet is neither green nor red",
     (pr.build_success, pr.build_failed, pr.build_status_at),
     (False, False, None),
 )
+
+# The reproduce jobs travel with `build`, and a commit status keeps gh's spelling of its timestamp.
+red = check_run("reproduce (Inclusive/NCDIS)", "FAILURE", "2026-09-09T02:40:00Z")
+gh = FakeGH([page([node(5, build=("SUCCESS", "2026-09-09T02:34:16Z"), extra=[red])])])
+pr = tc.PRInfo.from_json(gh.open_prs()[0])
+check("a red reproduce job makes the head red", (pr.build_success, pr.build_failed), (False, True))
+posted = {"__typename": "StatusContext", "context": "build", "state": "SUCCESS", "createdAt": "2026-09-09T02:34:16Z"}
+gh = FakeGH([page([node(6, extra=[posted])])])
+raw = gh.open_prs()[0]
+check(
+    "a commit status arrives in gh's --json shape",
+    raw["statusCheckRollup"],
+    [{"__typename": "StatusContext", "context": "build", "state": "SUCCESS", "startedAt": "2026-09-09T02:34:16Z"}],
+)
+check("and is read", tc.PRInfo.from_json(raw).build_status_at, 1788921256)
+
+# A head holding more checks than one request fetched could be hiding the red one: it is marked,
+# and never read as green.
+gh = FakeGH([page([node(7, build=("SUCCESS", "2026-09-09T02:34:16Z"), total=tc.github.CHECKS_PER_PR + 1)])])
+raw = gh.open_prs()[0]
+pr = tc.PRInfo.from_json(raw)
+check("a truncated check list is marked", raw["checksTruncated"], True)
+check("and is neither green nor red", (pr.build_success, pr.build_failed), (False, False))
 
 # gh spells a Bot author `app/<login>`; matching it keeps the two paths comparable field for field.
 gh = FakeGH([page([node(4, author="procyon-review-bot", bot=True)])])

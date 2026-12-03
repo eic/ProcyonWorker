@@ -96,7 +96,7 @@ def fake_survey(next_stage="review"):
             author="me",
             build_success=True,
             build_failed=False,
-            labels=("analysis/algebra" if n < tc.MAX_OPEN_PRS else "analysis/topology",),
+            analysis_area="algebra" if n < tc.MAX_OPEN_PRS else "topology",  # from its `Analysis:` line
         )
         for n in range(tc.MAX_OPEN_PRS + 1)
     ]
@@ -245,13 +245,11 @@ def test_random_default():
             "run_agent_host",
             "analysis_areas",
             "ensure_fork",
-            "administrative_hold_avoid_list",
         )
     }
     orig_choice = tc.random.choice
     tc.work_units.fetch_ref = lambda *a, **k: True
     tc.work_units.ensure_fork = lambda: "alice/Procyon"  # do_analysis forks before launching; stub it
-    tc.work_units.administrative_hold_avoid_list = lambda *_args: "none"
     tc.work_units.prepare_checkout = lambda cfg: True
     tc.work_units.run_agent_host = lambda cwd, prompt, work_model, logdir: (captured.update(prompt=prompt), 0)[1]
     cfg = SimpleNamespace(
@@ -304,12 +302,10 @@ def test_skip_edge_cases():
             "run_agent_host",
             "analysis_areas",
             "ensure_fork",
-            "administrative_hold_avoid_list",
         )
     }
     tc.work_units.fetch_ref = lambda *a, **k: True
     tc.work_units.ensure_fork = lambda: "alice/Procyon"  # do_analysis forks before launching; stub it
-    tc.work_units.administrative_hold_avoid_list = lambda *_args: "none"
     tc.work_units.prepare_checkout = lambda cfg: True
     tc.work_units.run_agent_host = lambda cwd, prompt, work_model, logdir: (captured.update(prompt=prompt), 0)[1]
     tc.work_units.analysis_areas = lambda gh: ["algebra", "topology"]

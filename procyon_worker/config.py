@@ -80,9 +80,10 @@ def _skip_label(sv=None) -> str:
 
 
 def analysis_areas(gh) -> list[str]:
-    """The analysis areas a user can steer toward: the subdirectories of the analysis repo (each
-    holds a README.md + Suggested.lean). Listed over the API so the TUI can offer a picker. Returns []
-    if it can't be fetched (the picker then falls back to free-text entry)."""
+    """The areas a user can steer toward: the first-level directories below `ProcyonAnalyses/` in
+    the plans repository, each holding the plans of that area (`<Area>/<AnalysisName>/`). Listed over
+    the API, from the plans repository's default branch, so the TUI can offer a picker. Returns [] if
+    it can't be fetched (the picker then falls back to free-text entry)."""
     out = gh.api_jq(f"repos/{PLANS}/contents/ProcyonAnalyses", '.[] | select(.type=="dir") | .name')
     return sorted(out.splitlines()) if out else []
 

@@ -4,10 +4,11 @@
 # Verifies the author target claim is still held (fail closed if another agent took the target), then
 # runs `gh pr create` with the given args. The branch must already have been pushed via git-safe-push
 # (which create-only-pushes it, so two agents can't both create the same branch). It also checks the
-# PR body carries the machine-readable target marker the dup-sweeper relies on (coordination contract §4).
+# PR body carries the machine-readable target marker the dup-sweeper relies on (coordination contract §4),
+# and the standalone `Analysis:` attribution line the code repository requires of every PR.
 #
 # Inputs:
-#   PROCYON_AUTHOR_CLAIM_KEY   the author/<area>/<target-id> claim acquired in shell before the agent ran
+#   PROCYON_AUTHOR_CLAIM_KEY   the author/<Area>/<AnalysisName>/<target-id> claim acquired in shell before the agent ran
 #   PROCYON_TARGET_MARKER      the exact <!--procyon-target:v1 {...}--> string the PR body must contain
 #   PROCYON_CLAIM_SH           path to claim.sh (default: alongside this script)
 # All `gh pr create` flags pass through unchanged.
@@ -15,7 +16,7 @@ set -uo pipefail
 
 CLAIM_KEY="${PROCYON_AUTHOR_CLAIM_KEY:-}"
 MARKER="${PROCYON_TARGET_MARKER:-}"
-REQUIRE_MARKER="${PROCYON_REQUIRE_TARGET_MARKER:-}"   # 1 ⇒ body must carry SOME <!--procyon-target--> marker
+REQUIRE_MARKER="${PROCYON_REQUIRE_TARGET_MARKER:-}"   # 1 ⇒ body must carry SOME well-formed <!--procyon-target--> marker
 CLAIM_SH="${PROCYON_CLAIM_SH:-$(cd "$(dirname "$0")" && pwd)/claim.sh}"
 
 die() { echo "gh-safe-pr-create: $*" >&2; exit 1; }
@@ -52,11 +53,29 @@ if [[ -n "$MARKER" ]]; then
 Add it to the PR body (it lets other agents and the dup-sweeper recognize this target)."
 elif [[ "$REQUIRE_MARKER" == "1" ]]; then
     body="$(pr_body_from_args "$@")"
-    grep -qE '<!--procyon-target:v1 \{[^}]*"id"[[:space:]]*:[[:space:]]*"[^"]+"[^}]*\}-->' <<<"$body" \
-        || die "PR body is missing a target marker. Add a line like:
-  <!--procyon-target:v1 {\"focus\":\"<area>\",\"id\":\"<slug>\"}-->
-It lets other agents and the dup-sweeper recognize which analysis target this PR authors."
+    # Well-formed (coordination contract §4): `analysis` is a plan id <Area>/<AnalysisName> and `id` a
+    # target id, both verbatim from the plan's analysis.yaml. The keys may come in either order, so
+    # each marker is tested for both. (No `grep -q` in the pipeline: with pipefail, a reader that
+    # exits early turns a match into a SIGPIPE failure.)
+    grep -oE '<!--procyon-target:v1 \{[^}]*\}-->' <<<"$body" \
+        | grep -E '"analysis"[[:space:]]*:[[:space:]]*"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*"' \
+        | grep -E '"id"[[:space:]]*:[[:space:]]*"[^"]+"' >/dev/null \
+        || die "PR body is missing a well-formed target marker. Add one line per target the PR implements, like:
+  <!--procyon-target:v1 {\"analysis\":\"<Area>/<AnalysisName>\",\"id\":\"T<n>.<m>\"}-->
+with the plan's id and the target's id, both verbatim from the plan's analysis.yaml. It lets other
+agents and the dup-sweeper recognize which plan target this PR implements."
 fi
+
+# 3) Every PR description carries one standalone attribution line (AGENTS.md of the code repository):
+#    `Analysis: <Area>/<AnalysisName>`, or `Analysis: none`. The worker reads a PR's area from it.
+body="$(pr_body_from_args "$@")"
+grep -E '^[[:space:]]*Analysis:[[:space:]]*(none|[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*)[[:space:]]*$' \
+    <<<"$body" >/dev/null \
+    || die "PR body is missing the attribution line. Add, on a line of its own, either
+  Analysis: <Area>/<AnalysisName>
+with the plan's id, or
+  Analysis: none
+for work that serves no single plan."
 
 echo "gh-safe-pr-create: gh pr create $*" >&2
 exec gh pr create "$@"
