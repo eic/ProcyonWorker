@@ -7,7 +7,7 @@ the environment by that script. The worker's part is small and all of it is here
 
   - find the runtime ($PROCYON_CONTAINER_RUNTIME, else the first of apptainer, docker, podman on PATH);
   - say what it found, in `procyon doctor`;
-  - refuse a code-writing host round that has no runtime, before any work;
+  - refuse a code-writing host round that has no runtime, or a setting it cannot read, before any work;
   - hand the settings to the agent (`agent_env`).
 
 The worker starts no container, submits no job and holds no cluster credential.
@@ -26,14 +26,33 @@ APPTAINER_CACHEDIR_ENV = "PROCYON_APPTAINER_CACHEDIR"
 SNAKEMAKE_PROFILE_ENV = "PROCYON_SNAKEMAKE_PROFILE"
 SLURM_ACCOUNT_ENV = "PROCYON_SLURM_ACCOUNT"
 SLURM_PARTITION_ENV = "PROCYON_SLURM_PARTITION"
+IMAGE_SOURCE_ENV = "PROCYON_IMAGE_SOURCE"
 
 # The settings `scripts/run_analysis.py` reads as its defaults.
-SETTINGS = (RUNTIME_ENV, APPTAINER_CACHEDIR_ENV, SNAKEMAKE_PROFILE_ENV, SLURM_ACCOUNT_ENV, SLURM_PARTITION_ENV)
+SETTINGS = (
+    RUNTIME_ENV,
+    APPTAINER_CACHEDIR_ENV,
+    SNAKEMAKE_PROFILE_ENV,
+    SLURM_ACCOUNT_ENV,
+    SLURM_PARTITION_ENV,
+    IMAGE_SOURCE_ENV,
+)
 
 # Searched on PATH in this order when $PROCYON_CONTAINER_RUNTIME is unset.
 RUNTIMES = ("apptainer", "docker", "podman")
 # The caller is already inside the analysis container (for example in eic-shell): start none.
 NO_RUNTIME = "none"
+
+# Where Apptainer takes the plan's image from (`--image-source` of scripts/run_analysis.py; it matters
+# under Apptainer only). `auto`, the script's default: the unpacked copy on CVMFS when it is present
+# and carries the digest the plan pins, else a build from the registry by digest. `cvmfs`: that copy
+# or fail. `registry`: never CVMFS. Which path on CVMFS belongs to which image is the code
+# repository's knowledge (`[container.cvmfs]` in its procyon.toml), not the worker's.
+IMAGE_SOURCES = ("auto", "cvmfs", "registry")
+# The repository those unpacked copies are published in. `procyon doctor` only says whether it can be
+# read from here; whether the copy of a given image is there, and is the pinned one, is checked by
+# scripts/run_analysis.py when it runs.
+CVMFS_IMAGES = "/cvmfs/singularity.opensciencegrid.org"
 
 Which = Callable[[str], "str | None"]
 
@@ -53,6 +72,19 @@ def configured_runtime(env: Mapping[str, str] | None = None) -> str | None:
     return raw
 
 
+def configured_image_source(env: Mapping[str, str] | None = None) -> str | None:
+    """What $PROCYON_IMAGE_SOURCE names, or None when it is unset or blank (the script then uses
+    `auto`). Any other value is an error here, as for the runtime: the script would refuse it too, but
+    only once the agent had done its work and come to verify it."""
+    env = os.environ if env is None else env
+    raw = (env.get(IMAGE_SOURCE_ENV) or "").strip()
+    if not raw:
+        return None
+    if raw not in IMAGE_SOURCES:
+        raise Die(f"${IMAGE_SOURCE_ENV} must be one of {', '.join(IMAGE_SOURCES)} (got {raw!r})")
+    return raw
+
+
 def detect_runtime(env: Mapping[str, str] | None = None, which: Which = shutil.which) -> str | None:
     """The runtime a round would use: the configured one, else the first of RUNTIMES on PATH, else
     None. `none` is returned as such: it is a valid, explicit answer."""
@@ -64,8 +96,10 @@ def detect_runtime(env: Mapping[str, str] | None = None, which: Which = shutil.w
 
 def require_runtime(env: Mapping[str, str] | None = None, which: Which = shutil.which) -> str:
     """detect_runtime, or Die with what to do about it. Called before a code-writing host round, whose
-    agent cannot verify anything it writes without a way to run the analysis."""
+    agent cannot verify anything it writes without a way to run the analysis. A value of
+    $PROCYON_IMAGE_SOURCE that the entry point would refuse is refused here, for the same reason."""
     found = detect_runtime(env, which)
+    configured_image_source(env)
     if found is None:
         raise Die(
             f"preflight: no container runtime found: none of {', '.join(RUNTIMES)} is on PATH and "
@@ -90,8 +124,13 @@ def agent_env(env: Mapping[str, str] | None = None) -> dict[str, str]:
     return out
 
 
-def doctor_rows(env: Mapping[str, str] | None = None, which: Which = shutil.which) -> list[tuple[str, bool, str]]:
-    """The `procyon doctor` rows about where analyses run: (name, ok, note)."""
+def doctor_rows(
+    env: Mapping[str, str] | None = None,
+    which: Which = shutil.which,
+    cvmfs: str = CVMFS_IMAGES,
+) -> list[tuple[str, bool, str]]:
+    """The `procyon doctor` rows about where analyses run: (name, ok, note). `cvmfs` is the directory
+    whose readability the image-source row reports (a parameter so a test can point it elsewhere)."""
     env = os.environ if env is None else env
     rows: list[tuple[str, bool, str]] = []
     try:
@@ -120,16 +159,42 @@ def doctor_rows(env: Mapping[str, str] | None = None, which: Which = shutil.whic
                         "rounds that write code are refused",
                     )
                 )
-    # Reported to matter only under Apptainer, which converts the analysis image on first use; the
-    # figures are the code repository's own measurement of one image, not a limit checked here.
-    sif = "; with Apptainer the first run builds an image file of about 14 GB there, in about 12 minutes"
+    # Where Apptainer gets the image. Informational unless the operator demanded the CVMFS copy:
+    # without CVMFS, `auto` builds from the registry, which works and costs a build.
+    build = "builds the image from the registry by digest (about 14 GB and 12 minutes the first time)"
+    readable = os.path.isdir(cvmfs) and os.access(cvmfs, os.R_OK | os.X_OK)
+    try:
+        source = configured_image_source(env)
+    except Die as e:
+        rows.append(("image source", False, str(e)))
+    else:
+        if source == "registry":
+            rows.append(("image source", True, f"registry (${IMAGE_SOURCE_ENV}): Apptainer {build}"))
+        elif source == "cvmfs":
+            note = f"cvmfs (${IMAGE_SOURCE_ENV}): {cvmfs} is " + (
+                "readable; a run fails unless the plan's image is there, with the pinned digest"
+                if readable
+                else "not readable here, so every Apptainer run will fail"
+            )
+            rows.append(("image source", readable, note))
+        else:
+            how = f"auto (${IMAGE_SOURCE_ENV})" if source else f"auto (${IMAGE_SOURCE_ENV} unset)"
+            note = f"{how}: {cvmfs} is " + (
+                "readable; Apptainer uses the plan's image from there when it carries the pinned digest, "
+                "and otherwise " + build
+                if readable
+                else "not readable here, so Apptainer " + build
+            )
+            rows.append(("image source", True, note))
+    # Reported to matter only under Apptainer, and only when it builds: the image file lands here.
+    kept = "; an image Apptainer builds from the registry is kept here"
     cachedir = (env.get(APPTAINER_CACHEDIR_ENV) or "").strip()
     if cachedir:
         ok = os.path.isdir(cachedir)
-        note = f"{cachedir} (exported to the agent as APPTAINER_CACHEDIR)" + (sif if ok else " — not a directory")
+        note = f"{cachedir} (exported to the agent as APPTAINER_CACHEDIR)" + (kept if ok else " — not a directory")
         rows.append(("image cache", ok, note))
     else:
-        rows.append(("image cache", True, f"Apptainer's own default (${APPTAINER_CACHEDIR_ENV} unset)" + sif))
+        rows.append(("image cache", True, f"Apptainer's own default (${APPTAINER_CACHEDIR_ENV} unset)" + kept))
     sbatch = which("sbatch") is not None
     rows.append(
         (

@@ -17,7 +17,7 @@ git -C plans diff --stat __PINNED__ __TARGET__ -- ProcyonAnalyses
   ```
   python3 scripts/run_analysis.py <Area>/<AnalysisName> --sample ci
   ```
-  This checks out the pinned plans itself, runs the analysis's Snakemake `ci` target in the container the plan pins, and compares the produced tables with `reference/ci/`. It reads `PROCYON_CONTAINER_RUNTIME`, `PROCYON_APPTAINER_CACHEDIR`, `PROCYON_SNAKEMAKE_PROFILE`, `PROCYON_SLURM_ACCOUNT` and `PROCYON_SLURM_PARTITION` from your environment as its defaults (`--runtime apptainer|docker|podman|none`, `--cores N`, `--profile DIR`, `--slurm-account A`, `--slurm-partition P` override them); you do not need to choose a runtime yourself.
+  This checks out the pinned plans itself, runs the analysis's Snakemake `ci` target in the container the plan pins, and compares the produced tables with `reference/ci/`. It reads `PROCYON_CONTAINER_RUNTIME`, `PROCYON_APPTAINER_CACHEDIR`, `PROCYON_SNAKEMAKE_PROFILE`, `PROCYON_SLURM_ACCOUNT`, `PROCYON_SLURM_PARTITION` and `PROCYON_IMAGE_SOURCE` from your environment as its defaults (`--runtime apptainer|docker|podman|none`, `--cores N`, `--profile DIR`, `--slurm-account A`, `--slurm-partition P`, `--image-source auto|cvmfs|registry` override them); you do not need to choose a runtime yourself.
 - If no implemented analysis's plan changed, the PR is the one-line change to `plans.lock`. That is a complete and useful PR.
 
 ## Hard rules of the repo

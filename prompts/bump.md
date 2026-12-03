@@ -22,7 +22,7 @@ python3 scripts/check_layout.py --plans plans --base origin/main
   ```
   python3 scripts/run_analysis.py <Area>/<AnalysisName> --sample ci
   ```
-  It reads `PROCYON_CONTAINER_RUNTIME`, `PROCYON_APPTAINER_CACHEDIR`, `PROCYON_SNAKEMAKE_PROFILE`, `PROCYON_SLURM_ACCOUNT` and `PROCYON_SLURM_PARTITION` from your environment as its defaults (`--runtime apptainer|docker|podman|none`, `--cores N`, `--profile DIR`, `--slurm-account A`, `--slurm-partition P` override them); you do not need to choose a runtime yourself.
+  It reads `PROCYON_CONTAINER_RUNTIME`, `PROCYON_APPTAINER_CACHEDIR`, `PROCYON_SNAKEMAKE_PROFILE`, `PROCYON_SLURM_ACCOUNT`, `PROCYON_SLURM_PARTITION` and `PROCYON_IMAGE_SOURCE` from your environment as its defaults (`--runtime apptainer|docker|podman|none`, `--cores N`, `--profile DIR`, `--slurm-account A`, `--slurm-partition P`, `--image-source auto|cvmfs|registry` override them); you do not need to choose a runtime yourself.
 - For a failing check's logs: `gh pr checks __PR__ --repo eic/Procyon`, then `gh run view <run-id> --repo eic/Procyon --log-failed`.
 - If the failure is genuinely transient infrastructure (a container pull or a storage read that timed out), every command here passes locally, and the failed logs contain nothing to act on, push an empty commit to re-trigger CI (`git commit --allow-empty -m "chore: re-trigger CI"`) and say so.
 
