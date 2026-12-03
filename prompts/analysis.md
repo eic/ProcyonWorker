@@ -38,7 +38,7 @@ Once you have settled on a target, claim it BEFORE you start building. This lets
   ```
   "__BIN__/claim.sh" acquire "author/<Area>/<AnalysisName>/<target-id>"
   ```
-  Exit `0` = it's yours, proceed. Exit `1` = another agent already holds it — pick a DIFFERENT target and claim that instead. Exit `2` = the claim could not be registered; proceed anyway. (This cooperative claim is written to claim refs of the canonical repo, so without write access there it simply no-ops at exit 2 — that is expected and fine; your real duplicate-avoidance is the open-PR scan above + the intentions, and the marker below is what lets others recognise your target.)
+  Exit `0` = it's yours, proceed. Exit `1` = another agent already holds it — pick a DIFFERENT target and claim that instead. Exit `2` = the claim could not be registered; proceed anyway. (This cooperative claim is written to the repository that `$CLAIM_REPO` names in your environment, which is where this worker keeps its claims: the shared claims repository `eic/procyon-claims` when this account can push there, otherwise the operator's own fork, where it is seen by that operator's workers only. Do not set or change `CLAIM_REPO`. If the claim cannot be written the command exits 2 — that is fine; the open-PR scan above and the intentions still avoid duplicates, and the marker below is what lets others recognise your target.)
 - **Record it in the PR body** (required — the PR will be rejected without it): include, once per target the PR implements, the exact line
   ```
   <!--procyon-target:v1 {"analysis":"<Area>/<AnalysisName>","id":"<target-id>"}-->

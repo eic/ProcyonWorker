@@ -347,8 +347,7 @@ coordinate through GitHub rather than sharing local mutable state,
 so several workers can use one host without sharing a checkout. A maintenance
 branch claim, like the bump claim, lives in the worker's claim namespace: the
 shared `eic/procyon-claims` once the account has push access there, its own fork
-until then. An authoring agent's claim on its target goes to the canonical
-repository by default, where it is a no-op without push access (see
+until then. An authoring agent's claim on its target goes there too (see
 [the claim namespace](reference.md#the-claim-namespace)). Review markers, claims, and compare-and-swap
 push and PR helpers keep workers from overwriting one another when they select
 the same target.

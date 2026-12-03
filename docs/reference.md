@@ -185,23 +185,26 @@ check and says which namespace this host would use. Set `CLAIM_REPO` to pin a
 namespace of your own, for instance one that two operators agree to share.
 
 The keys the worker itself takes are `branch/<pr>` for work on a PR and
-`bump/plans` for opening a bump PR. The second is this worker's own and is not
-in `COORDINATION.md`.
+`bump/plans` for opening a bump PR. The second has no upstream counterpart;
+`COORDINATION.md` of the code repository lists both.
 
 An authoring agent is also told to claim its target, as
-`author/<Area>/<AnalysisName>/<target-id>`, through `scripts/claim.sh`. **That
-claim does not go to the namespace above.** The script's default repository is
-the code repository itself, and the worker hands its own choice of namespace
-only to the push arbiter, not to claims an agent makes; this is upstream's
-behaviour, unchanged. Without push access to `eic/Procyon`, which is the normal
-case, the author claim is a no-op (the script exits 2 and the round goes on),
-with or without access to `eic/procyon-claims`. An agent running as an account
-that can push to `eic/Procyon` would create `refs/procyon-claims/*` refs in the
-code repository. `COORDINATION.md` puts `author/...` claims in the claims
-repository, so here the worker and that document disagree; setting
-`CLAIM_REPO` yourself sends the author claim wherever you name, since the agent
-inherits it. Between two operators' authoring rounds the dedup that works today
-is the target marker in the pull request body.
+`author/<Area>/<AnalysisName>/<target-id>`, through `scripts/claim.sh`. That
+claim goes to the same namespace: an analysis round puts the repository chosen
+above into the agent's environment as `CLAIM_REPO`, which is the variable the
+script reads, and your own `CLAIM_REPO` is passed on as it is. So the author
+claim is seen by every operator when your account can push to
+`eic/procyon-claims`, and by your own workers when it lands in your fork. This
+is as `COORDINATION.md` of the code repository has it, and it differs from the
+upstream worker, where the agent's claim goes to the canonical repository and
+does nothing for an account that cannot push there.
+
+Two limits. The worker does not renew the agent's claim, as it does its own: it
+lapses after the script's default lease of 25 minutes unless the agent renews
+it, and a round usually outlasts that, so the target marker in the pull request
+body and the scan of open pull requests remain what a second author is stopped
+by. And `scripts/claim.sh` run by hand, with no `CLAIM_REPO`, still defaults to
+the code repository.
 
 Claims are cooperative and fail-open. Honouring one only avoids duplicate work;
 the guarantee that two workers cannot clobber each other's branch is the

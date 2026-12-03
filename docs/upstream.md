@@ -72,9 +72,9 @@ The decision is `procyon_worker/plans_pin.py`. Details that a reader of the upst
 not guess:
 
 - The survey reads the pin through a ten-minute cache (`PROCYON_PLANS_PIN_TTL`); the round that
-  would open the PR reads it again, live, and holds the lease `bump/plans` while it works. That
-  key is this worker's own: `COORDINATION.md` of the code repo lists `branch/<pr>` and
-  `author/<Area>/<AnalysisName>/<target-id>` only.
+  would open the PR reads it again, live, and holds the lease `bump/plans` while it works. Upstream
+  has no such key; `COORDINATION.md` of the code repo lists it beside `branch/<pr>` and
+  `author/<Area>/<AnalysisName>/<target-id>`.
 - A pin that is not an ancestor of the plans repository's `main` is not something the worker
   repairs. It opens nothing and says a human is needed.
 - Opening is budgeted per target commit: after three failed attempts on the same commit the
@@ -132,6 +132,22 @@ Upstream reads an intentions board with an assignment bot, claim expiry and a ma
 `intention`, fields "Analysis plan" and "Targets in scope") and none of the rest. So here an
 intention is held by its assignees, or by its author when it has none, and the administrative-hold
 code is removed.
+
+### The author claim
+
+An authoring agent claims its target itself, with `scripts/claim.sh acquire
+author/<Area>/<AnalysisName>/<target-id>`. Upstream leaves that claim where the script puts it by
+default, on the canonical repository, and hands the worker's own claim namespace to the push arbiter
+only; for an account without push access to canonical the author claim does nothing. **This fork
+diverges on purpose.** `COORDINATION.md` of the code repository puts every claim key, `branch/<pr>`,
+`bump/plans` and `author/...` alike, in one namespace, so an analysis round on the host sets
+`CLAIM_REPO` in the agent's environment to the worker's namespace (`claims_repo()`): the shared
+claims repository when the account can push there, else the operator's fork, and an operator's own
+`CLAIM_REPO` unchanged. The change is one line in `do_analysis` and a sentence of the prompt;
+`tests/fork_authoring.py` holds it. Rounds on a PR branch are as upstream: nothing but the push
+arbiter's `PROCYON_CLAIM_REPO` is set there, and `tests/branch_claim_repo.py` still holds that.
+The worker does not renew the agent's claim, and `scripts/claim.sh` keeps its upstream default for a
+caller that sets nothing.
 
 ## The environment a round runs in
 
@@ -238,7 +254,6 @@ They do no harm; they also do nothing.
 | What | Why |
 | --- | --- |
 | Automatic admission to the shared claim namespace | [`eic/procyon-claims`](https://github.com/eic/procyon-claims) exists. There is no `claims-access` workflow and no App, and Actions are meant to stay disabled there: a maintainer grants push access by hand. A worker uses the namespace once its account can push to it and claims in its own fork until then, which coordinates one operator's fleet but not two operators'. |
-| An agent's own claim on its target, in the claims repository | `scripts/claim.sh` defaults to the code repository, as upstream, and the worker does not hand its namespace to claims an agent makes. Without push access to `eic/Procyon` the `author/...` claim is a no-op, whether or not the account can push to `eic/procyon-claims`; an account that could push to `eic/Procyon` would create claim refs in the code repository instead. `COORDINATION.md` puts these claims in the claims repository, so the two disagree; an operator's own `CLAIM_REPO` reaches the agent and decides it. |
 | `--bubble` | See above. |
 | The Docker deployment (`Dockerfile`, `compose.yaml`, `docs/docker.md`) | Built around the Lean toolchain; removed until it is rebuilt around a container runtime. `scripts/oauth_refresh_loop.py`, its token refresher, is kept as a standalone script. |
 | A release on PyPI | Everything for one is in the tree and nothing has been published; see [Releases](#releases). |
@@ -286,7 +301,8 @@ The check for a newer release (`procyon_worker/update_check.py`, `workers status
 - The `publish` workflow has never run, the trusted publisher is not registered, and the release
   lookup has been tested against stubs only: PyPI was not queried while this was written.
 - Access to `eic/procyon-claims`. The fallback for an account without push access, and the
-  acceptance of an invitation, are tested against stubs; no worker has claimed in that repository.
+  acceptance of an invitation, are tested against stubs; no worker has claimed in that repository,
+  and no agent has made an author claim there or in a fork.
 - Whether the engine's `--local` mode, which fix rounds use before pushing, behaves under an
   agent as it does upstream.
 

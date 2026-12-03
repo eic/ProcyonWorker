@@ -63,7 +63,7 @@ from .constants import (
     SANDBOX_DEFAULT,
 )
 from .fix_context import fix_round_subs
-from .github import GitHub, GitHubError, ensure_fork, me
+from .github import GitHub, GitHubError, claims_repo, ensure_fork, me
 from .intentions import claimed_avoid_list
 from .paths import HERE
 from .plans_pin import bump_branch, bump_decision
@@ -1372,6 +1372,14 @@ def do_analysis(w, sv, c, opts, bubble) -> int:
         )
     if not prepare_checkout(w.cfg):
         raise Die("checkout failed")
+    # The agent claims its own target (`claim.sh acquire author/<Area>/<AnalysisName>/<target-id>`), and
+    # claim.sh, left to itself, writes to the canonical repository. Upstream leaves it there, where it
+    # is a no-op for everyone without push access. Procyon's contract (COORDINATION.md, Section 3) puts
+    # every claim key in one namespace, so the agent is handed the worker's: the shared claims
+    # repository when this account can push there, else the operator's fork. An operator's own
+    # $CLAIM_REPO is what claims_repo() returns, so it still wins. Host rounds only: nothing of the
+    # claim environment crosses into a bubble (see run_in_bubble).
+    os.environ["CLAIM_REPO"] = claims_repo()
     prompt = fill_prompt(
         HERE / "prompts" / "analysis.md",
         ONLY=only,

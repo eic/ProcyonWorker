@@ -245,11 +245,13 @@ def test_random_default():
             "run_agent_host",
             "analysis_areas",
             "ensure_fork",
+            "claims_repo",
         )
     }
     orig_choice = tc.random.choice
     tc.work_units.fetch_ref = lambda *a, **k: True
     tc.work_units.ensure_fork = lambda: "alice/Procyon"  # do_analysis forks before launching; stub it
+    tc.work_units.claims_repo = lambda: "alice/Procyon"  # and names the agent's claim namespace
     tc.work_units.prepare_checkout = lambda cfg: True
     tc.work_units.run_agent_host = lambda cwd, prompt, work_model, logdir: (captured.update(prompt=prompt), 0)[1]
     cfg = SimpleNamespace(
@@ -287,6 +289,7 @@ def test_random_default():
         tc.random.choice = orig_choice
         os.environ.pop("PROCYON_ANALYSIS_SKIP", None)
         os.environ.pop("PROCYON_REQUIRE_TARGET_MARKER", None)
+        os.environ.pop("CLAIM_REPO", None)
 
 
 def test_skip_edge_cases():
@@ -302,10 +305,12 @@ def test_skip_edge_cases():
             "run_agent_host",
             "analysis_areas",
             "ensure_fork",
+            "claims_repo",
         )
     }
     tc.work_units.fetch_ref = lambda *a, **k: True
     tc.work_units.ensure_fork = lambda: "alice/Procyon"  # do_analysis forks before launching; stub it
+    tc.work_units.claims_repo = lambda: "alice/Procyon"  # and names the agent's claim namespace
     tc.work_units.prepare_checkout = lambda cfg: True
     tc.work_units.run_agent_host = lambda cwd, prompt, work_model, logdir: (captured.update(prompt=prompt), 0)[1]
     tc.work_units.analysis_areas = lambda gh: ["algebra", "topology"]
@@ -337,6 +342,7 @@ def test_skip_edge_cases():
             setattr(tc.work_units, k, v)
         os.environ.pop("PROCYON_ANALYSIS_SKIP", None)
         os.environ.pop("PROCYON_REQUIRE_TARGET_MARKER", None)
+        os.environ.pop("CLAIM_REPO", None)
 
 
 def test_launch_cmd_skip_tristate():

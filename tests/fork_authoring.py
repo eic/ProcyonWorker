@@ -12,6 +12,9 @@ not land analysis work). This harness pins three pure-ish decisions without touc
      fork to allow git fetch/push to.
   3. `do_analysis` points the push at the fork, passes `--allow-push <fork>` to bubble while keeping the
      bubble TARGET canonical, and substitutes the fork owner + worker id into the prompt's `--head`.
+     On the host it also hands the agent the worker's claim namespace as `$CLAIM_REPO`, so the agent's
+     own `author/...` claim lands where the worker's claims do (a deliberate divergence from upstream,
+     which leaves that claim on the canonical repository).
 
 Exit 0 = all assertions hold; 1 = a mismatch.
 """
@@ -154,6 +157,7 @@ def test_analysis():
     source = tmp / "source-material"
     source.mkdir()
     os.environ["PROCYON_RESPECT_CLAIMS"] = "false"  # avoid an intentions-board network call
+    os.environ.pop("CLAIM_REPO", None)
     os.environ.pop("PROCYON_ANALYSIS_SKIP", None)
     os.environ.pop("PROCYON_PUSH_EXPECT", None)
     os.environ["PROCYON_PUSH_EXPECT"] = "stale"  # must be popped by do_analysis (create-only on the fork)
@@ -249,15 +253,60 @@ def test_analysis():
     check("analysis: URL clone lives in worker state", str(cloned.get("dest", "")).startswith(str(tmp / "refs")))
     check("analysis: URL clone is mounted read-only", f"{cloned['dest']}:/opt/source:ro" in cap.get("mounts", []))
 
+    # Nothing of the claim environment crosses into a bubble, so the bubble path leaves it alone.
+    check("analysis: bubble round does not name a claim namespace", "CLAIM_REPO" not in os.environ)
+
     host_cap = {}
     tc.work_units.fetch_git_source = fake_fetch_source
     tc.work_units.prepare_checkout = lambda cfg: True
-    tc.work_units.run_agent_host = lambda cwd, prompt, model, logdir: host_cap.update(prompt=prompt) or 0
+
+    def fake_run_agent_host(cwd, prompt, model, logdir):
+        # What the agent would inherit: host_agent_argv builds its environment from os.environ.
+        host_cap.update(prompt=prompt, claim_repo=os.environ.get("CLAIM_REPO"))
+        _argv, env = tc.agents.host_agent_argv(prompt, "claude")
+        host_cap["agent_claim_repo"] = env.get("CLAIM_REPO")
+        return 0
+
+    tc.work_units.run_agent_host = fake_run_agent_host
     opts.source = str(source)
-    tc.work_units.do_analysis(w, None, c, opts, bubble=False)
+    # The agent's own `author/...` claim goes where the worker's claims go. claims_repo() is the real
+    # one; only its GitHub-asking half is stubbed, once per namespace it can resolve to.
+    saved_resolve = tc.github._resolve_claims_repo
+    try:
+        tc.github._resolve_claims_repo = lambda: tc.constants.CLAIMS
+        tc.work_units.do_analysis(w, None, c, opts, bubble=False)
+        check("analysis: shared namespace reaches the round", host_cap.get("claim_repo") == tc.constants.CLAIMS)
+        check("analysis: and the agent's environment", host_cap.get("agent_claim_repo") == tc.constants.CLAIMS)
+        check("analysis: never the canonical repository", host_cap.get("agent_claim_repo") != PROCYON)
+
+        os.environ.pop("CLAIM_REPO", None)
+        tc.github._resolve_claims_repo = lambda: FORK
+        tc.work_units.do_analysis(w, None, c, opts, bubble=False)
+        check("analysis: without shared access the agent claims in the fork", host_cap.get("agent_claim_repo") == FORK)
+
+        # An operator's own $CLAIM_REPO wins, and GitHub is not asked at all.
+        def must_not_resolve():
+            raise AssertionError("an explicit CLAIM_REPO must not be resolved")
+
+        tc.github._resolve_claims_repo = must_not_resolve
+        os.environ["CLAIM_REPO"] = "coordination/claims"
+        tc.work_units.do_analysis(w, None, c, opts, bubble=False)
+        check(
+            "analysis: an operator's CLAIM_REPO still wins", host_cap.get("agent_claim_repo") == "coordination/claims"
+        )
+    finally:
+        tc.github._resolve_claims_repo = saved_resolve
+        os.environ.pop("CLAIM_REPO", None)
     host_prompt = host_cap.get("prompt", "")
     check("analysis: host uses a disposable snapshot", "worker-owned disposable snapshot" in host_prompt)
     check("analysis: host prompt points at materialized copy", str(materialized["dest"]) in host_prompt)
+    check(
+        "analysis: prompt says where the claim is written",
+        "the repository that `$CLAIM_REPO` names in your environment" in host_prompt,
+    )
+    check(
+        "analysis: prompt no longer sends the claim to canonical", "claim refs of the canonical repo" not in host_prompt
+    )
 
     opts.source = None
     cap.clear()

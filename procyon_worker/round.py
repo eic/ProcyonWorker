@@ -203,7 +203,8 @@ class Claims:
         os.environ["PROCYON_CLAIM_SH"] = CLAIM_SH
         if rc == 0:
             self.held = (key, claim_repo)
-            # Keep this scoped to the push arbiter: unrelated agent-invoked claims remain canonical.
+            # Keep this scoped to the push arbiter. A round on a PR branch has no claim of the agent's
+            # own; the one round that has, analysis, names its namespace itself (do_analysis).
             os.environ["PROCYON_CLAIM_REPO"] = claim_repo
             os.environ["PROCYON_CLAIM_KEY"] = key
             self.ctx.add_cleanup(self.release)
