@@ -11,8 +11,8 @@ outage lasting one quota window could strand several unrelated PRs. Review worke
 `--ignore-quota` precisely so they do not pace, which is what makes that a live risk rather than a
 theoretical one.
 
-This is the same carve-out the ProcyonData publish failure and the host-binary preflight already
-make, in the same words: machine-wide, so warn loudly and raise NoProgress rather than bump a
+This is the same carve-out the host-binary preflight already makes (and, upstream, the archive
+publish failure made), in the same words: machine-wide, so warn loudly and raise NoProgress rather than bump a
 per-PR counter.
 
 Pinned here:
