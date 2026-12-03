@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """With --auto-refresh, the worker renews its Claude access token instead of stalling on HTTP 401.
 
-An unattended `epsiloneridani work --loop` has nobody to re-run `claude` for it, so a token expiry ends the
+An unattended `procyon work --loop` has nobody to re-run `claude` for it, so a token expiry ends the
 run: every poll reads 401 and sleeps. An operator who has told us the credential file is exclusively
 this worker's can opt into renewing it.
 
@@ -22,8 +22,8 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-import epsiloneridani_worker as tc  # noqa: E402
-from epsiloneridani_worker import oauth  # noqa: E402
+import procyon_worker as tc  # noqa: E402
+from procyon_worker import oauth  # noqa: E402
 
 if sys.platform == "darwin":
     print("[SKIP] auto-refresh is Linux-only (macOS keeps the credential in the login Keychain)")
@@ -69,11 +69,11 @@ def setup(tmp, *, expired=True, refresh="operator-refresh", opt_in=True):
     src, dst = real / ".claude", iso / ".claude"
     for d in (src, dst):
         d.mkdir(parents=True)
-    (dst / ".epsiloneridani-creds-source").write_text(str(src))
+    (dst / ".procyon-creds-source").write_text(str(src))
     os.environ["CLAUDE_CONFIG_DIR"] = str(dst)
-    os.environ.pop("EPSILONERIDANI_AUTO_REFRESH", None)
+    os.environ.pop("PROCYON_AUTO_REFRESH", None)
     if opt_in:
-        os.environ["EPSILONERIDANI_AUTO_REFRESH"] = "1"
+        os.environ["PROCYON_AUTO_REFRESH"] = "1"
     expiry = (time.time() - 60 if expired else time.time() + 86400) * 1000
     (src / ".credentials.json").write_text(creds("stale-access", expiry, refresh))
     (dst / ".credentials.json").write_text(creds("stale-access", expiry, None))  # mirrors carry no token
@@ -144,7 +144,7 @@ try:
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 
-# 2b) Renewal is opt-in per caller. `epsiloneridani status` and the dashboard read the same verdict, and must
+# 2b) Renewal is opt-in per caller. `procyon status` and the dashboard read the same verdict, and must
 #     not consume the operator's single-use refresh token or rewrite their credential file to do it.
 tmp = Path(tempfile.mkdtemp())
 try:

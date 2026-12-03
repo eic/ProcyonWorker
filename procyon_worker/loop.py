@@ -1,0 +1,559 @@
+"""procyon_worker.loop — the driver loop: pace against quota, run one round as a child under a hard
+timeout, then settle (short pause if productive, escalating back-off otherwise)."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import signal
+import subprocess
+import sys
+import time
+
+from .agents import resolve_authoring_profile
+from .config import Config, NoProgress, log
+from .constants import BACKOFF_BASE, BACKOFF_MAX, EX_NOPROGRESS, GH_MIN_BUDGET, INTERROUND, OPENROUTER_MODELS, POLL
+from .github import github_budget, open_prs
+from .quota import Provider, Quota, _glyph, _hours, _pace_reason, _unavail_reason, quota_line
+from .round import run_round_subprocess
+from .runtime_status import STATUS_ENV, drain_requested, report_runtime, runtime_snapshot
+
+
+class _LoopTerminated(KeyboardInterrupt):
+    """SIGTERM translated to the same teardown path as Ctrl-C, with the right exit code."""
+
+
+# How often a managed worker's waits look for a drain request.
+DRAIN_POLL_S = 2.0
+
+# Spread wake-ups after a quota reset. A worker held by quota sleeps toward the moment its blocking
+# window frees, and every worker on the same account computes the same moment. On 2026-11-11 five
+# workers on one Claude account woke within two minutes of a 07:00 reset and launched two reviews and
+# three fix rounds at once, all against a fresh reading of 0% used; the window was gone by 07:21. Each
+# worker now adds its own fixed offset in [0, RESET_STAGGER_S) to that wake-up, so the earlier ones
+# have spent visibly before the later ones read usage. 0 turns it off.
+RESET_STAGGER_S = int(os.environ.get("PROCYON_RESET_STAGGER_S", "900"))
+
+
+_GOLDEN = (5**0.5 - 1) / 2  # 0.618…: the fractional parts of n·φ spread consecutive n almost evenly
+
+
+def reset_stagger_s(wid: str, spread: int | None = None) -> int:
+    """This worker's wake-up offset after a reset, in [0, spread). The same every time for a given id,
+    so an operator can predict it and two loops of one worker agree.
+
+    $PROCYON_RESET_OFFSET_S (in a worker's own env table) sets it outright. Otherwise an id
+    ending in a number (worker01, worker27) is placed by the golden-ratio sequence frac(n·φ), which
+    keeps any handful of consecutive numbers well apart (the three-gap theorem): a hash of the id
+    put worker01, worker03 and worker04 within 40 s of each other. Other ids fall back to a hash."""
+    spread = RESET_STAGGER_S if spread is None else spread
+    if spread <= 0:
+        return 0
+    explicit = os.environ.get("PROCYON_RESET_OFFSET_S", "").strip()
+    if explicit:
+        try:
+            return max(0, int(explicit))
+        except ValueError:
+            log(f"PROCYON_RESET_OFFSET_S={explicit!r} is not a number of seconds; ignoring it")
+    digits = len(wid) - len(wid.rstrip("0123456789"))
+    if digits:
+        return int(((int(wid[-digits:]) * _GOLDEN) % 1.0) * spread)
+    return int(hashlib.sha256(wid.encode()).hexdigest()[:8], 16) % spread
+
+
+def quota_nap(snap: dict[str, Provider], wid: str, now: float | None = None) -> float:
+    """How long a quota-held loop sleeps before asking again.
+
+    A provider's Retry-After (an HTTP 429 asking for 580 s, say) is honoured over the fixed poll, so we
+    do not re-trip a rate limit by polling sooner than the server asked. Otherwise, when a blocking
+    window names the moment it frees, sleep to that line plus this worker's stagger, rechecking at
+    least hourly so sibling workers or operator activity are still observed reasonably promptly. A
+    forced refresh is valuable before a launch, not every five minutes throughout a known multi-hour
+    wait. A pace-blocked window reports when the budget overtakes its usage, which is usually well
+    before its reset, so this sleeps to the line, not past it."""
+    now = time.time() if now is None else now
+    nap = max(POLL, max((p.retry_after or 0 for p in snap.values()), default=0))
+    if not any(p.retry_after for p in snap.values()):
+        eligible = [p.next_eligible for p in snap.values() if p.next_eligible]
+        if eligible:
+            nap = max(nap, min(int(min(eligible) - now) + 5 + reset_stagger_s(wid), 3600))
+    return nap
+
+
+def _sleep(seconds: float) -> None:
+    """Wait `seconds`, waking early for a drain (`procyon workers drain`).
+
+    The loop's waits run to an hour (a quota window, a GitHub reset), and a drained worker must not sit
+    out the rest of one before noticing it has nothing left to finish, so a managed worker sleeps in
+    DRAIN_POLL_S slices. An unmanaged one cannot be drained and sleeps in one call, as before. Both go
+    through this module's `time`, which tests replace with a fake clock."""
+    if not os.environ.get(STATUS_ENV):
+        time.sleep(seconds)
+        return
+    left = max(0.0, float(seconds))
+    while left > 0 and not drain_requested():
+        step = min(DRAIN_POLL_S, left)
+        time.sleep(step)
+        left -= step
+
+
+def _wait_quota_line(snap: dict, *, markup: bool = True) -> str:
+    """Render the immediate pacing bottleneck when it defers an otherwise-initializable idle window.
+
+    The provider remains HARD-blocked for launch-control purposes until the window is initialized; this
+    is display-only. But when the only hard state is a plain post-reset idle window and a sibling window
+    is pacing-blocked, the sibling is what must clear first. Show that condition first instead of hiding
+    it behind the latent idle state.
+
+    `markup=False` for a plain destination; see quota_line.
+    """
+    line = quota_line(snap, markup=markup)
+    prov = snap.get("claude")
+    if prov is None or prov.error or prov.available:
+        return line
+
+    windows = prov.windows or []
+    idle = [w for w in windows if w.status == "idle"]
+    paced = [w for w in windows if w.status in ("at-budget", "over-pace")]
+    other_hard = [w for w in windows if w.status not in ("under-pace", "at-budget", "over-pace", "idle")]
+    if not idle or not paced or other_hard or any(w.detail != "window reset; awaiting initialization" for w in idle):
+        return line
+
+    why = "; ".join(
+        [
+            *(_pace_reason(w) for w in paced),
+            *(f"{w.name} window reset — initialization deferred until pacing permits" for w in idle),
+        ]
+    )
+    old = quota_line({"claude": prov}, markup=markup)
+    new = f"claude {_glyph('~', 'yellow', markup)} ({why})"
+    return line.replace(old, new, 1)
+
+
+def cmd_loop(
+    args, cfg: Config, *, only: list[str], agent: str, prs: tuple[int, ...] = (), until_done: bool = False
+) -> int:
+    """The driver: pace against quota (codex preferred), run ONE round as a child under a hard timeout,
+    then settle (short pause if productive, escalating back-off otherwise). Ctrl-C stops the current
+    round and exits. Keeps the escalating back-off that stopped ~700 no-op rounds hammering a
+    rate-limited GitHub.
+
+    `until_done` (needs `prs`) makes the loop finite: before each round it looks the targeted PRs up and
+    returns 0 once none is open, i.e. every one has merged or closed. A failed lookup never ends the
+    loop; the round runs as usual and the next check tries again."""
+    unpaced = agent in OPENROUTER_MODELS or agent == "kiro"
+    ignore_quota = getattr(args, "ignore_quota", False)
+    bubble = getattr(args, "bubble", False)
+    quota_cmd = getattr(args, "quota_cmd", None)
+    targeted = f" pr={','.join(str(n) for n in prs)}" if prs else ""
+    log(
+        f"loop start: worker={cfg.wid} only={','.join(only) or '(all)'}{targeted}"
+        f"{' until-done' if until_done else ''} agent={agent}{' [bubble]' if bubble else ''}"
+    )
+    report_runtime("idle", detail="loop started", phase=None, target=None, next_action_at=None)
+    streak = 0
+    previous_sigterm = signal.getsignal(signal.SIGTERM)
+
+    def terminate(_signum, _frame) -> None:
+        # run_round_subprocess catches KeyboardInterrupt and tears down the round's process
+        # group before re-raising, so use that same proven cleanup path for Compose SIGTERM.
+        raise _LoopTerminated
+
+    signal.signal(signal.SIGTERM, terminate)
+    try:
+        while True:
+            # A drain (`procyon workers drain`) stops the worker between rounds, never inside
+            # one: the round in flight has finished by the time control is back here, and every wait
+            # below wakes early for it. Exiting 0 is what the manager reads as "drained, leave it".
+            if drain_requested():
+                log("drain requested — stopping between rounds")
+                return 0
+            if until_done and open_prs(prs) == set():
+                log(f"until-done: PR(s) {', '.join(f'#{n}' for n in prs)} no longer open — stopping")
+                return 0
+            report_runtime(
+                "checking-quota",
+                detail="checking provider availability",
+                phase=None,
+                target=None,
+                failure_reason=None,
+                failure_code=None,
+                failure_log=None,
+            )
+            # 1) Decide the model and whether to run this cycle. `pending_init` means Claude was picked
+            # while a window of it is reset-but-unopened: the round is authorized to spend ONE small
+            # request to open it, but only once it has found work (see work_units.dispatch).
+            pending_init = False
+            if agent == "local":
+                # No subscription to pace against: availability is reachability. A serving job that
+                # ended or is still queued leaves an address nobody answers on — wait for the next
+                # one rather than launch a round that fails at its first request.
+                live, detail = local_agent_available(getattr(args, "author_model", None))
+                if not live:
+                    log(f"local endpoint: {detail} — sleeping {POLL}s")
+                    report_runtime("waiting-quota", detail=detail, next_action_at=time.time() + POLL)
+                    _sleep(POLL)
+                    continue
+                log(f"local endpoint: serving {detail}")
+                model = agent
+            elif unpaced:
+                model = agent  # explicit unpaced provider; no subscription quota wait
+            elif ignore_quota and not quota_cmd:
+                # --ignore-quota overrides PACING (the soft over-pace throttle), not AVAILABILITY. We
+                # still read the usage endpoint and wait out a HARD block: a window at 100% (exhausted),
+                # usage we cannot read (fail-closed), or the endpoint itself refusing to answer (its own
+                # 429 / a network failure). Only a soft over-pace block — real quota left, merely ahead of
+                # the burn line — runs through here. Without this a pinned `--agent claude` worker re-fires
+                # every green PR into a rate-limited subscription, burning a clone + engine launch each
+                # round to post an all-error scoreboard.
+                if agent == "auto":
+                    raise SystemExit("--ignore-quota --loop needs an explicit --agent (codex/claude)")
+                _chosen, snap = choose_model(cfg, agent, quota_cmd, refresh=True, renew=True)
+                prov = snap.get(agent)
+                verdict = _ignore_quota_verdict(_chosen, prov)
+                # An unopened window is the one hard block --ignore-quota may still clear, because the
+                # clearing is a bounded, pace-respecting request rather than an override of a real limit.
+                if verdict == "wait" and agent == "claude" and claude_pending_init(snap):
+                    verdict, pending_init = "run", True
+                if verdict == "wait":
+                    why = prov.error if (prov and prov.error) else (_unavail_reason(prov)[1] if prov else "unavailable")
+                    # Honor the endpoint's Retry-After, else wait until the blocking window is next
+                    # eligible (capped), else poll. Never sooner than POLL, so we don't re-trip a 429.
+                    nap = max(POLL, int(prov.retry_after) if (prov and prov.retry_after) else 0)
+                    if prov and not prov.retry_after and prov.next_eligible:
+                        nap = max(nap, min(int(prov.next_eligible - time.time()) + 5, 3600))
+                    # A loop DOES wait this out, so the wording stays — but a rejected credential is not
+                    # something waiting fixes, and an unattended loop can poll on one indefinitely, so
+                    # name the command that ends it here too.
+                    log(
+                        f"quota: {agent} hard-blocked ({why}) — --ignore-quota still waits out a hard "
+                        f"block; sleeping {nap}s{_credential_hint(agent, prov)}"
+                    )
+                    report_runtime("waiting-quota", detail=why, next_action_at=time.time() + nap)
+                    _sleep(nap)
+                    continue
+                if verdict == "over-pace":
+                    log(f"quota: {agent} over-pace; --ignore-quota set — running anyway")
+                model = agent
+            else:
+                model, snap = choose_model(cfg, agent, quota_cmd, refresh=True, renew=True)
+                if model is None and claude_pending_init(snap):
+                    model, pending_init = "claude", True
+                if model is None:
+                    nap = quota_nap(snap, cfg.wid)
+                    # Neither destination renders Rich markup: log() writes to stderr and a file, and a
+                    # runtime-status detail is read back as data.
+                    waiting = _wait_quota_line(snap, markup=False)
+                    log(f"quota: {waiting} — sleeping {nap}s")
+                    report_runtime("waiting-quota", detail=waiting, next_action_at=time.time() + nap)
+                    _sleep(nap)
+                    continue
+
+            # 1b) GitHub budget preflight. A round does many gh calls AND launches the review engine,
+            # whose own diff fetch 403s when GitHub is rate-limited — throwing away the agent's work.
+            # The loop has no hard timeout, so this is where we wait out an hourly primary reset rather
+            # than launching expensive work that a mid-round 403 would discard. We watch BOTH buckets a
+            # round spends (REST core and the progress-guard graphql); either being low blocks launch
+            # until the later of their resets. The rate_limit probe is itself exempt, so this is free
+            # when we are flush.
+            gb = github_budget()
+            low = {k: v for k, v in (gb or {}).items() if v[0] < GH_MIN_BUDGET}
+            if low:
+                reset = max(v[1] for v in low.values())
+                nap = max(POLL, min(reset - int(time.time()) + 5, 3600))
+                detail = ", ".join(f"{k}={gb[k][0]}" for k in low)
+                log(
+                    f"github: REST budget low ({detail} remaining < {GH_MIN_BUDGET}) — "
+                    f"waiting {nap}s for the reset before launching a round"
+                )
+                report_runtime("waiting-github", detail=detail, next_action_at=time.time() + nap)
+                _sleep(nap)
+                continue
+
+            # 2) Run ONE round as a child in its own process group, under the hard timeout.
+            tail = ["--worker-id", cfg.wid]
+            if only:
+                tail += ["--only", ",".join(only)]
+            # --pr must travel to the child for the same reason --account does: the child is what
+            # surveys and picks, this argv is built explicitly rather than inherited, and a targeting
+            # flag omitted here would turn every round of a `--loop --pr` into a free-running one.
+            if prs:
+                tail += ["--pr", ",".join(str(n) for n in prs)]
+            if model:
+                tail += ["--agent", model, "--ignore-quota"]  # loop already paced; child must not re-pace
+            if pending_init:
+                # Authorization travels with the round, not with the pacer: the child asks for it only
+                # after it has surveyed and picked a work unit, so a round that finds nothing to do never
+                # spends the request. The GitHub preflight above has already passed at this point.
+                tail.append("--claude-bootstrap")
+            if model:
+                try:
+                    profile = resolve_authoring_profile(
+                        model,
+                        cli_model=getattr(args, "author_model", None),
+                        cli_effort=getattr(args, "author_effort", None),
+                    )
+                except NoProgress as e:
+                    # Only the local agent raises this here: its endpoint file vanished between the
+                    # availability gate above and now (the serving job ended). Same wait as the gate's.
+                    log(f"{e} — sleeping {POLL}s")
+                    report_runtime("waiting-quota", detail=str(e), next_action_at=time.time() + POLL)
+                    _sleep(POLL)
+                    continue
+                # Pin the exact parent-resolved profile into the isolated child. The
+                # child must not re-read a different HOME or upstream CLI default. Preserve fallback
+                # provenance separately: --author-model alone looks like an operator pin to the child.
+                tail += ["--author-model", profile.model]
+                if profile.effort:
+                    tail += ["--author-effort", profile.effort]
+                if profile.fallback_model:
+                    tail += ["--resolved-author-fallback-model", profile.fallback_model]
+            # --account must travel to the child: the child is what actually spends, and this argv is
+            # built explicitly rather than inherited, so a flag omitted here is a check that silently
+            # does not happen for the entire loop.
+            account = getattr(args, "account", None)
+            if account:
+                tail += ["--account", account]
+            if bubble:
+                tail.append("--bubble")
+            source = getattr(args, "source", None)
+            if source is not None:
+                tail += ["--source", source]
+            # Pacing and the GitHub preflight can take a while; a drain asked for meanwhile must still
+            # stop the worker before the round, not after it.
+            if drain_requested():
+                log("drain requested — stopping between rounds")
+                return 0
+            report_runtime("surveying", detail="selecting the next work unit", next_action_at=None)
+            rc = run_round_subprocess(tail)
+
+            # 3) Settle: productive → short pause; no-progress/timeout/error → escalating back-off.
+            if rc == 0:
+                streak = 0
+                report_runtime(
+                    "idle", detail="round completed", phase=None, target=None, next_action_at=time.time() + INTERROUND
+                )
+                _sleep(INTERROUND)
+            else:
+                streak += 1
+                nap = min(BACKOFF_BASE * (1 << min(streak, 5)), BACKOFF_MAX)
+                tag = "timed out" if rc in (124, 137) else ("no progress" if rc == EX_NOPROGRESS else f"rc={rc}")
+                failed = runtime_snapshot()
+                published = failed.get("failure_reason")
+                reason = (
+                    str(published)
+                    if published
+                    else ("round timed out" if rc in (124, 137) else f"round exited with status {rc}")
+                )
+                log(f"round {tag}; no-progress streak={streak} — backing off {nap}s")
+                report_runtime(
+                    "backoff",
+                    detail=reason,
+                    phase=failed.get("phase"),
+                    target=failed.get("target"),
+                    next_action_at=time.time() + nap,
+                )
+                _sleep(nap)
+    except _LoopTerminated:
+        log("loop terminated — stopping")
+        return 143
+    except KeyboardInterrupt:
+        log("loop interrupted — stopping")
+        return 130
+    finally:
+        report_runtime("stopping", detail="loop stopping", phase=None, target=None, next_action_at=None)
+        signal.signal(signal.SIGTERM, previous_sigterm)
+
+
+def _ignore_quota_verdict(chosen: str | None, prov: Provider | None) -> str:
+    """What --ignore-quota does with the pacer snapshot for its pinned agent — applied both by the loop
+    between rounds and by the round deciding what it will launch.
+
+    --ignore-quota overrides PACING, not AVAILABILITY:
+      "run"       — the provider is available (under pace), launch as usual.
+      "over-pace" — a SOFT block: real quota remains, we are only ahead of the burn line. This is the
+                    block --ignore-quota exists to override, so launch anyway.
+      "wait"      — a HARD block: a window at 100% (exhausted), usage we cannot read (fail-closed), or
+                    the usage endpoint refusing to answer (its own 429 / a network error leaves `prov`
+                    with no windows). Firing here only hits a dead provider, so back off even under
+                    --ignore-quota.
+    """
+    if chosen is not None:
+        return "run"
+    soft = prov is not None and _unavail_reason(prov)[0]
+    return "over-pace" if soft else "wait"
+
+
+def choose_model(
+    cfg: Config, agent: str, quota_cmd: str | None, *, refresh: bool = False, renew: bool = False
+) -> tuple[str | None, dict]:
+    """Decide which model to run now. With --quota-cmd / PROCYON_QUOTA_CMD set, consult that external
+    command instead of the built-in pacer (the escape hatch for e.g. a multi-account scheme): run
+    `<quota_cmd> <agent>`; its first stdout token is the model to run
+    (codex/claude/kiro/gemini/deepseek/minimax)
+    or empty = none available. Otherwise use the self-contained pacer.
+
+    This is a pure READ: choosing a model never spends quota. In particular an `auto` selection that
+    inspects Claude and then picks codex makes no Claude request. `renew` is separate from that promise
+    and off by default — it lets a caller that is about to run something rotate an expiring Claude
+    access token, which spends no quota but does consume the operator's single-use refresh token."""
+    if quota_cmd:
+        import shlex
+
+        r = subprocess.run(shlex.split(quota_cmd) + [agent], capture_output=True, text=True)
+        out = (r.stdout or "").split()
+        model = out[0] if (r.returncode == 0 and out) else None
+        return (model or None), {"quota-cmd": Provider("quota-cmd", bool(model), model)}
+    return Quota(cfg).choose(None if agent == "auto" else agent, refresh=refresh, renew=renew)
+
+
+def local_agent_available(author_model: str | None = None) -> tuple[bool, str]:
+    """(live, detail) for `--agent local`: re-read the endpoint file and probe it. An absent file (no
+    serving job) or an endpoint that does not answer is a wait; an unset setting or a malformed file
+    is a configuration error and stops the worker (Die). The probe asks for the model the round will
+    actually launch: `author_model` (--author-model) when given, else the authoring profile's."""
+    from . import local_endpoint
+    from .agents import resolve_authoring_profile
+
+    try:
+        ep = local_endpoint.read_endpoint()
+    except local_endpoint.EndpointDown as e:
+        return False, str(e)
+    return local_endpoint.probe(ep, resolve_authoring_profile("local", cli_model=author_model).model)
+
+
+def _credential_hint(agent: str, prov: Provider | None) -> str:
+    """What to do about a provider that refused the credential, or "" when that is not what happened.
+
+    A 401 is not a quota condition and waiting does not fix it: something has to renew the token. The
+    worker will not do that behind the operator's back — refresh tokens are single-use, so rotating one
+    can log out an interactive session sharing it — which leaves two doors, and this says so rather than
+    reporting a wait that would never end."""
+    error = (prov.error if prov else None) or ""
+    # Match what THIS pacer writes, not any text mentioning a token: each provider phrases its own
+    # refusal (see Quota.codex / Quota._claude_pass), and a transport error that happens to carry `401`
+    # or "token expired" from something in between is not our credential being rejected.
+    if not any(
+        m in error
+        for m in (
+            "usage HTTP 401",
+            "token expired; refresh left to the operator",
+            "token expired and could not be renewed",
+        )
+    ):
+        return ""
+    if agent == "gemini":
+        # The pacer already tried `agy models` (unless $PROCYON_GEMINI_NO_RENEW): what is left is
+        # a login that agy itself can no longer renew.
+        return ". Run `agy` to authenticate or set GEMINI_API_KEY"
+    if agent != "claude":
+        return ". Run `codex login` to renew the credential"
+    if sys.platform == "darwin":
+        # The Keychain is the store here and the worker never writes it, so --auto-refresh does nothing
+        # and offering it would send the operator after a flag that cannot help.
+        return ". Run `claude` to renew the Keychain credential"
+    return (
+        ". Run `claude` to renew the credential, or --auto-refresh to let an unattended worker rotate it"
+        " (see docs/quota.md)"
+    )
+
+
+def _retry_hint(prov: Provider | None) -> str:
+    """When it is worth coming back, for a round that is about to exit rather than wait: the endpoint's
+    own Retry-After if it gave one, else the moment the blocking window frees. Empty when the snapshot
+    says nothing about timing — better silent than invented."""
+    after = prov.retry_after if prov else None
+    if not after and prov and prov.next_eligible:
+        after = prov.next_eligible - time.time()
+    if not after or after <= 0:
+        return ""
+    if after < 60:
+        return f"; retry in ~{max(1, round(after))}s"
+    return f"; retry in ~{round(after / 60)}m" if after < 90 * 60 else f"; retry in ~{_hours(after)}"
+
+
+def claude_pending_init(snap: dict) -> bool:
+    """True when Claude is unavailable ONLY because a window has reset and nothing has opened the next
+    cycle yet, and initializing it is within the operator's pace curve (Quota decides both, purely).
+
+    Such a provider is not "out of quota" — it is unopened, and only a Claude request can open it. It
+    may therefore be selected PROVISIONALLY: nothing is spent by selecting it, and the round makes the
+    one bootstrap request at its launch stage, after it has found actual work to do."""
+    prov = snap.get("claude")
+    return bool(prov and prov.bootstrap_eligible)
+
+
+def resolve_work_model(
+    cfg: Config,
+    agent: str,
+    *,
+    dry: bool,
+    ignore_quota: bool,
+    quota_cmd: str | None = None,
+    fresh: bool = False,
+    author_model: str | None = None,
+) -> tuple[str, bool]:
+    """Turn the --agent dial into (concrete model, needs-launch-stage-bootstrap). 'auto' consults the
+    pacer (or --quota-cmd); codex preferred, opus fallback. Kiro and OpenRouter agents are explicit
+    and unpaced. Dry-run symbolic. The bootstrap flag never launches anything by itself — it says the round
+    must ask for launch authorization once it has a work unit in hand.
+
+    `fresh` forces the usage read rather than accepting a cached one. A cached reading is only evidence
+    about the moment it was taken (see Quota._claude_pass), so where nothing has just refreshed it — a
+    one-shot `procyon work` — this is the difference between deciding on current telemetry and refusing
+    on an hour-old verdict. A `_round` child leaves it off: the loop driver refreshed seconds ago, and
+    re-fetching would only ask the same question twice.
+
+    --ignore-quota still reads usage. It overrides the soft burn-pace throttle, not availability, so the
+    read is what tells a pinned agent apart from a dead one; only --quota-cmd replaces the pacer
+    outright."""
+    if dry:
+        return agent, False
+    if agent in OPENROUTER_MODELS or agent == "kiro":
+        return agent, False
+    if agent == "local":
+        live, detail = local_agent_available(author_model)
+        if not live:
+            raise NoProgress(f"local endpoint: {detail}")
+        return agent, False
+    if ignore_quota and not quota_cmd and agent == "auto":
+        raise SystemExit(
+            "--ignore-quota needs an explicit paced --agent (codex/claude/gemini); 'auto' can't choose without the pacer"
+        )
+    # The round is deciding what it will actually launch, so the token it hands the agent must be live.
+    chosen, snap = choose_model(cfg, agent, quota_cmd, refresh=fresh, renew=True)
+    if ignore_quota and not quota_cmd:
+        # --ignore-quota overrides PACING, not AVAILABILITY — the same rule the loop applies between
+        # rounds (see cmd_loop). Reading usage costs no quota, and firing a round at an exhausted or
+        # unreadable provider only buys a clone, an engine launch, and a scoreboard full of errors.
+        verdict = _ignore_quota_verdict(chosen, snap.get(agent))
+        if verdict == "wait" and agent == "claude" and claude_pending_init(snap):
+            return "claude", True  # the one hard block a bounded, pace-respecting request may clear
+        if verdict == "wait":
+            prov = snap.get(agent)
+            why = prov.error if (prov and prov.error) else (_unavail_reason(prov)[1] if prov else "unavailable")
+            # This round exits rather than sleeping — a loop parent is what waits — so say when to come
+            # back rather than implying the round will hold the line itself. An expired credential is
+            # the case an operator can fix in one command, and this used to be that command: the round
+            # skipped the read, launched, and the agent CLI renewed on its way up. It no longer does, so
+            # the message has to hand the recovery back.
+            fix = _credential_hint(agent, prov)
+            raise NoProgress(
+                f"{agent} hard-blocked ({why}) — --ignore-quota overrides pacing, not availability; "
+                f"not launching this round{fix or _retry_hint(prov)}"
+            )
+        if verdict == "over-pace":
+            log(f"quota: {agent} over-pace; --ignore-quota set — running anyway")
+        return agent, False
+    if chosen is None and claude_pending_init(snap):
+        return "claude", True
+    if chosen is None:
+        prov = snap.get(agent)
+        if prov and prov.error:
+            fix = _credential_hint(agent, prov)
+            raise NoProgress(f"{agent} unavailable ({prov.error}) — nothing to run this round{fix}")
+        why = f": {_unavail_reason(prov)[1]}" if (prov and not prov.available) else ""
+        raise NoProgress(
+            f"no model under pace right now (agent={agent}{why}) — nothing to run this round{_retry_hint(prov)}"
+        )
+    return chosen, False

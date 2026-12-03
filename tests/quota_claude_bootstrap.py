@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Bootstrap control: WHEN EpsilonEridani may spend a Claude request to open a reset-but-unopened window.
+"""Bootstrap control: WHEN Procyon may spend a Claude request to open a reset-but-unopened window.
 
 Four properties, none of which the parser alone can give you:
 
-  PURE OBSERVATION      Reading quota never spends. A dashboard refresh, `epsiloneridani status`, and an
+  PURE OBSERVATION      Reading quota never spends. A dashboard refresh, `procyon status`, and an
                         `auto` selection that inspects Claude and then picks codex must all make zero
                         Claude requests.
   LAUNCH STAGE          The one controlled side effect happens only when there is real work to run,
@@ -12,7 +12,7 @@ Four properties, none of which the parser alone can give you:
                         active with positive headroom.
   PACE POLICY           A bootstrap is spending, so it obeys the operator's curve. Under a curve whose
                         budget stays 0 for the first τ₀% of a window, a fresh window may not be opened
-                        at all — and EpsilonEridani cannot wait τ₀ out, because an unopened window has no
+                        at all — and Procyon cannot wait τ₀ out, because an unopened window has no
                         clock. It blocks and says so rather than manufacturing one.
   DURABLE RESERVATION   The claim is written, fsynced and locked BEFORE the request, shared by every
                         worker on the account. A crash between claim and request cannot license a
@@ -34,7 +34,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-import epsiloneridani_worker as tc
+import procyon_worker as tc
 
 fails = 0
 
@@ -46,7 +46,7 @@ def check(name, got, want):
     fails += not ok
 
 
-os.environ.pop("EPSILONERIDANI_PACE", None)
+os.environ.pop("PROCYON_PACE", None)
 os.environ.pop("CLAUDE_CONFIG_DIR", None)
 tc.quota._claude_keychain_creds = lambda: None  # macOS: never consult the real login Keychain
 
@@ -195,15 +195,15 @@ check(
 
 # Fresh telemetry that comes back WITHOUT headroom still blocks: a bootstrap buys a reading, not a task.
 boot = Bootstrapper().install()
-os.environ["EPSILONERIDANI_PACE"] = "0:0,100:0"  # every budget is 0 ⇒ τ₀ = 100 ⇒ not even initializable
+os.environ["PROCYON_PACE"] = "0:0,100:0"  # every budget is 0 ⇒ τ₀ = 100 ⇒ not even initializable
 q = make_quota()
 tc.quota._http_get_json = Endpoint(IDLE)
 p = q.authorize_claude_launch()
 check("a curve with no budget anywhere never initializes", boot.calls, 0)
-os.environ.pop("EPSILONERIDANI_PACE", None)
+os.environ.pop("PROCYON_PACE", None)
 
 boot = Bootstrapper().install()
-os.environ["EPSILONERIDANI_PACE"] = "0:20,100:20"  # flat 20% budget: positive at 0 (so initializing is allowed),
+os.environ["PROCYON_PACE"] = "0:20,100:20"  # flat 20% budget: positive at 0 (so initializing is allowed),
 q = make_quota()  # and an exact equality afterwards, independent of wall-clock drift
 tc.quota._http_get_json = Endpoint(
     IDLE, {"five_hour": {"utilization": 20, "resets_at": iso(3600)}, "seven_day": weekly()}
@@ -211,7 +211,7 @@ tc.quota._http_get_json = Endpoint(
 p = q.authorize_claude_launch()
 check("bootstrap succeeded, but the fresh window has no headroom yet", boot.calls, 1)
 check("...so no task starts", (p.available, p.windows[0].status), (False, "at-budget"))
-os.environ.pop("EPSILONERIDANI_PACE", None)
+os.environ.pop("PROCYON_PACE", None)
 
 # A failed bootstrap is an informative hard block, and is not retried for this episode.
 boot = Bootstrapper(ok=False, detail="claude exited 1: Rate limit exceeded").install()
@@ -230,7 +230,7 @@ check("...and the parent loop no longer schedules doomed surveys", p.bootstrap_e
 # A curve that holds the budget at 0 through 90% of a window forbids opening one: the request would
 # spend against a 0% budget, and the plateau cannot be waited out on a window that has no clock.
 boot = Bootstrapper().install()
-os.environ["EPSILONERIDANI_PACE"] = "0:0,90:0,100:95"
+os.environ["PROCYON_PACE"] = "0:0,90:0,100:95"
 tc.quota._http_get_json = Endpoint(IDLE)
 q = make_quota()
 p = q.authorize_claude_launch()
@@ -248,7 +248,7 @@ check(
     [tc.pace_zero_plateau(tc.parse_pace_curve(s)) for s in ("", "0:0,100:95", "0:10,100:100")],
     [0.0, 0.0, 0.0],
 )
-os.environ.pop("EPSILONERIDANI_PACE", None)
+os.environ.pop("PROCYON_PACE", None)
 
 # The sibling window must itself be spendable. Every one of these forbids opening the idle one.
 siblings = [
@@ -267,12 +267,12 @@ for label, payload, pace in siblings:
     boot = Bootstrapper().install()
     tc.quota._http_get_json = Endpoint(payload)
     if pace:
-        os.environ["EPSILONERIDANI_PACE"] = pace
+        os.environ["PROCYON_PACE"] = pace
     q = make_quota()
     p = q.authorize_claude_launch()
     check(f"idle session + {label} ⇒ no bootstrap", boot.calls, 0)
     check(f"idle session + {label} ⇒ not available", p.available, False)
-    os.environ.pop("EPSILONERIDANI_PACE", None)
+    os.environ.pop("PROCYON_PACE", None)
 
 # Nor does an unreadable window of any other kind buy a request.
 for label, payload in (("malformed", MALFORMED), ("absent", ABSENT)):
@@ -512,11 +512,11 @@ tc.quota.CLAUDE_BOOTSTRAP_TIMEOUT_S = 1
 ok, detail = q._claude_bootstrap_request()
 check("a hanging claude is bounded by the timeout", (ok, detail.endswith("timed out after 1s")), (False, True))
 tc.quota.CLAUDE_CMD = stub_claude("count.sh", "exit 0")
-before = len(list(Path(tempfile.gettempdir()).glob("epsiloneridani-quota-bootstrap-*")))
+before = len(list(Path(tempfile.gettempdir()).glob("procyon-quota-bootstrap-*")))
 q._claude_bootstrap_request()
 check(
     "the temp cwd is cleaned up",
-    len(list(Path(tempfile.gettempdir()).glob("epsiloneridani-quota-bootstrap-*"))),
+    len(list(Path(tempfile.gettempdir()).glob("procyon-quota-bootstrap-*"))),
     before,
 )
 

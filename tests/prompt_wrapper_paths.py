@@ -18,7 +18,7 @@ This harness pins the four properties that keep that true:
      passes — a leaked `__BIN__/git-safe-push` is the very failure being fixed.
   4. The bump and CI-repair prompts run the expired-shim gate and tell the worker how to migrate.
   5. `fill_prompt` raises on an unfilled placeholder in a bundled prompt, and stays quiet for a
-     prompt served from elsewhere (EpsilonEridaniProgress owns the progress prompt's placeholder set).
+     prompt served from elsewhere (ProcyonProgress owns the progress prompt's placeholder set).
 
 Exit 0 = all assertions hold; 1 = a mismatch.
 """
@@ -31,7 +31,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 sys.path.insert(0, str(REPO))
-import epsiloneridani_worker as tc
+import procyon_worker as tc
 
 fill_prompt = tc.agents.fill_prompt
 wrapper_bin = tc.agents.wrapper_bin
@@ -39,21 +39,21 @@ PROMPTS = tc.paths.HERE / "prompts"
 WRAPPERS = ("git-safe-push", "gh-safe-pr-create", "claim.sh")
 
 # The keys each call site passes, so a prompt that grows a placeholder without a substitution fails
-# here rather than reaching an agent. Mirrors work_units._do_fixlike / do_roadmap.
+# here rather than reaching an agent. Mirrors work_units._do_fixlike / do_analysis.
 CALL_SITES = {
     "fix.md": dict(PR=123, AGENT="Claude Code", BIN="/bin", BUILD="", BUILD_NOTE="", REVIEW_DIGEST="", LOCAL_REVIEW=""),
     "fix-ci.md": dict(PR=123, AGENT="Claude Code", BIN="/bin", BUILD="", BUILD_NOTE=""),
     "rebase.md": dict(PR=123, AGENT="Claude Code", BIN="/bin", BUILD="", BUILD_NOTE=""),
     "bump.md": dict(PR=123, AGENT="Claude Code", BIN="/bin", BUILD="", BUILD_NOTE=""),
     "lint-repair.md": dict(PR=123, AGENT="Claude Code", BIN="/bin", BUILD="", BUILD_NOTE=""),
-    "roadmap.md": dict(
+    "analysis.md": dict(
         ONLY="CFSGStatement",
         SKIP="none",
         CLAIMED="none",
         AGENT="Claude Code",
         FORK="alice",
         WORKERID="worker5",
-        ROADMAP_DIR="/opt/roadmap/EpsilonEridaniRoadmap",
+        PLANS_DIR="/opt/analysis/ProcyonAnalyses",
         REVIEW_DIR="/opt/review",
         RUBRICS="/opt/rubrics/rubrics.md",
         SOURCE_GUIDANCE="",
@@ -118,7 +118,7 @@ def main():
         check(f"{name}: uses strict shim expiry mode", prompt.count("--fail-on-available") == 2)
         check(f"{name}: validates the base registry ratchet", prompt.count("--base-manifest") == 2)
         check(f"{name}: refreshes the base ref", prompt.count("git fetch -q origin main") == 2)
-        check(f"{name}: migrates the AI-owned registry", "EpsilonEridani/upstream-shims.json" in prompt)
+        check(f"{name}: migrates the AI-owned registry", "Procyon/upstream-shims.json" in prompt)
         check(f"{name}: forbids weakening exact targets", "never make the check green" in prompt)
     check(
         "fix-ci.md: source PRs probe only changed obligations",
@@ -128,7 +128,7 @@ def main():
         prompt = (PROMPTS / name).read_text()
         check(
             f"{name}: shim baseline is the PR merge base",
-            prompt.count('git show "$base_ref":EpsilonEridani/upstream-shims.json') == 2,
+            prompt.count('git show "$base_ref":Procyon/upstream-shims.json') == 2,
         )
         check(
             f"{name}: shim ratchet reads merge-base sources",
@@ -139,17 +139,17 @@ def main():
     # copied from other contributors' intention issues, which is untrusted and documented as
     # fail-open: a claim containing a `__WORD__` must not abort the round, and one containing a real
     # placeholder must not be rewritten by a later substitution.
-    hostile = dict(CALL_SITES["roadmap.md"], CLAIMED="avoid the __FOO__ lemma and __BIN__ helpers")
+    hostile = dict(CALL_SITES["analysis.md"], CLAIMED="avoid the __FOO__ lemma and __BIN__ helpers")
     try:
-        out = fill_prompt(PROMPTS / "roadmap.md", **hostile)
+        out = fill_prompt(PROMPTS / "analysis.md", **hostile)
         check("an untrusted claim containing __WORD__ does not abort the round", True)
         check("that claim survives verbatim", "avoid the __FOO__ lemma and __BIN__ helpers" in out)
         check("a claim's __BIN__ is not rewritten", out.count(hostile["BIN"] + "/git-safe-push") == 1)
     except tc.config.Die:
         check("an untrusted claim containing __WORD__ does not abort the round", False)
     # A value carrying a regex replacement escape is taken literally.
-    esc = dict(CALL_SITES["roadmap.md"], CLAIMED=r"\g<0> and \1 and \\")
-    check("a claim with regex escapes is literal", r"\g<0> and \1 and \\" in fill_prompt(PROMPTS / "roadmap.md", **esc))
+    esc = dict(CALL_SITES["analysis.md"], CLAIMED=r"\g<0> and \1 and \\")
+    check("a claim with regex escapes is literal", r"\g<0> and \1 and \\" in fill_prompt(PROMPTS / "analysis.md", **esc))
 
     # 6) The guard fires for our prompts and stays out of the way for a foreign one.
     try:

@@ -1,17 +1,17 @@
-name: epsiloneridani-worker
+name: procyon-worker
 
 services:
-  epsiloneridani:
+  procyon:
     build:
       context: .
-    image: epsiloneridani-worker:local
+    image: procyon-worker:local
     init: true
     restart: unless-stopped
     stop_grace_period: 2m
-    command: ["./epsiloneridani", "work", "--loop"]
+    command: ["./procyon", "work", "--loop"]
     environment:
-      EPSILONERIDANI_WORKER_ID: docker
-      EPSILONERIDANI_WORKER_ARGS: "${EPSILONERIDANI_WORKER_ARGS:-}"
+      PROCYON_WORKER_ID: docker
+      PROCYON_WORKER_ARGS: "${PROCYON_WORKER_ARGS:-}"
       KIRO_API_KEY: "${KIRO_API_KEY:-}"
       OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:-}"
       OPENROUTER_MANAGEMENT_KEY: "${OPENROUTER_MANAGEMENT_KEY:-}"
@@ -25,20 +25,20 @@ services:
       # Lean toolchain remains image-owned so an image update cannot be hidden by a stale volume.
       - uv-cache:/root/.cache/uv
       # Checkouts, scheduler state, and durable per-round logs.
-      - checkouts:/opt/epsiloneridani/checkouts
-      - state:/opt/epsiloneridani/state
-      - logs:/opt/epsiloneridani/logs
+      - checkouts:/opt/procyon/checkouts
+      - state:/opt/procyon/state
+      - logs:/opt/procyon/logs
 
   # Explicit setup runner: unlike the worker, this service mounts credentials read-write.
   # Run it only for the documented one-time login commands, never as a long-running service.
   auth:
-    image: epsiloneridani-worker:local
+    image: procyon-worker:local
     profiles: [setup]
     stdin_open: true
     tty: true
     command: ["bash"]
     environment:
-      EPSILONERIDANI_SKIP_GIT_IDENTITY: "1"
+      PROCYON_SKIP_GIT_IDENTITY: "1"
     volumes:
       - claude:/root/.claude
       - codex:/root/.codex
@@ -46,31 +46,31 @@ services:
       - gh:/root/.config/gh
 
   # These are the only processes allowed to rotate each provider's shared refresh token.
-  # EpsilonEridani's isolated worker home mirrors their access tokens, avoiding refresh-token races.
+  # Procyon's isolated worker home mirrors their access tokens, avoiding refresh-token races.
   claude-refresh:
-    image: epsiloneridani-worker:local
+    image: procyon-worker:local
     init: true
     restart: unless-stopped
     # Exceed the refresher's 15-second HTTP timeout so Docker cannot kill it after
     # the server rotates a token but before the replacement is persisted.
     stop_grace_period: 60s
-    command: ["/usr/local/bin/epsiloneridani-oauth-refresh", "claude"]
+    command: ["/usr/local/bin/procyon-oauth-refresh", "claude"]
     environment:
-      EPSILONERIDANI_SKIP_GIT_IDENTITY: "1"
-      EPSILONERIDANI_REFRESH_MIRROR: /worker-credentials/.credentials.json
+      PROCYON_SKIP_GIT_IDENTITY: "1"
+      PROCYON_REFRESH_MIRROR: /worker-credentials/.credentials.json
     volumes:
       - claude:/root/.claude
       - claude-worker:/worker-credentials
 
   codex-refresh:
-    image: epsiloneridani-worker:local
+    image: procyon-worker:local
     init: true
     restart: unless-stopped
     stop_grace_period: 60s
-    command: ["/usr/local/bin/epsiloneridani-oauth-refresh", "codex"]
+    command: ["/usr/local/bin/procyon-oauth-refresh", "codex"]
     environment:
-      EPSILONERIDANI_SKIP_GIT_IDENTITY: "1"
-      EPSILONERIDANI_REFRESH_MIRROR: /worker-credentials/auth.json
+      PROCYON_SKIP_GIT_IDENTITY: "1"
+      PROCYON_REFRESH_MIRROR: /worker-credentials/auth.json
     volumes:
       - codex:/root/.codex
       - codex-worker:/worker-credentials

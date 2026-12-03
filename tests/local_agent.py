@@ -34,9 +34,9 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-import epsiloneridani_worker as tc
-from epsiloneridani_worker import agents, local_endpoint, loop
-from epsiloneridani_worker.config import Die
+import procyon_worker as tc
+from procyon_worker import agents, local_endpoint, loop
+from procyon_worker.config import Die
 
 fails = 0
 
@@ -72,8 +72,8 @@ def write_env(base="http://10.0.33.174:4000/v1", key="sk-secret-test", model="my
 
 
 os.environ[local_endpoint.ENV_FILE_VAR] = str(env_file)
-os.environ["EPSILONERIDANI_DATA_HOME"] = str(tmp / "data")
-for k in ("EPSILONERIDANI_AUTHORING_LOCAL_MODEL", "EPSILONERIDANI_AUTHORING_LOCAL_EFFORT", "EPSILONERIDANI_PI"):
+os.environ["PROCYON_DATA_HOME"] = str(tmp / "data")
+for k in ("PROCYON_AUTHORING_LOCAL_MODEL", "PROCYON_AUTHORING_LOCAL_EFFORT", "PROCYON_PI"):
     os.environ.pop(k, None)
 
 # A fake vLLM-behind-LiteLLM for every POST the module makes, so no test can reach a real server. The
@@ -184,7 +184,7 @@ fakebin = tmp / "venv-bin"
 fakebin.mkdir()
 (fakebin / "pi").write_text("#!/usr/bin/env node\n")
 (fakebin / "node").write_text("")
-os.environ["EPSILONERIDANI_PI"] = str(fakebin / "pi")
+os.environ["PROCYON_PI"] = str(fakebin / "pi")
 os.environ["OPENAI_API_KEY"] = "should-not-leak"
 os.environ["ANTHROPIC_API_KEY"] = "should-not-leak"
 argv, env = agents.host_agent_argv("do the thing", "local")
@@ -232,9 +232,9 @@ check(
     agents.resolve_authoring_profile("local", cli_model="leanstral").model,
     "leanstral",
 )
-os.environ["EPSILONERIDANI_AUTHORING_LOCAL_MODEL"] = "leanstral-env"
+os.environ["PROCYON_AUTHORING_LOCAL_MODEL"] = "leanstral-env"
 check("env pin works with a model-less file", agents.resolve_authoring_profile("local").model, "leanstral-env")
-os.environ.pop("EPSILONERIDANI_AUTHORING_LOCAL_MODEL")
+os.environ.pop("PROCYON_AUTHORING_LOCAL_MODEL")
 os.environ[local_endpoint.ENV_FILE_VAR] = str(tmp / "absent.env")
 check(
     "--author-model needs no file at all",
@@ -314,9 +314,9 @@ check(
     local_endpoint.context_window(ep, "my-local-model"),
     local_endpoint.FALLBACK_CONTEXT_WINDOW,
 )
-os.environ["EPSILONERIDANI_LOCAL_CONTEXT"] = "65536"
+os.environ["PROCYON_LOCAL_CONTEXT"] = "65536"
 check("context: env pin wins", local_endpoint.context_window(ep, "my-local-model"), 65536)
-os.environ.pop("EPSILONERIDANI_LOCAL_CONTEXT")
+os.environ.pop("PROCYON_LOCAL_CONTEXT")
 SERVER["max_model_len"] = 24576
 m = local_endpoint.pi_models_json(ep, "my-local-model", 24576)["providers"]["local"]["models"][0]
 check("pi gets the real window", m["contextWindow"], 24576)
@@ -356,11 +356,11 @@ check("an ordinary 400 is still the task's", agents.classify_agent_failure("400 
 # --- 12. CLI refuses review for a local worker ----------------------------------------------------
 for extra in ([], ["--only", "review"], ["--only", "fix-ci,review"]):
     r = subprocess.run(
-        [sys.executable, "-m", "epsiloneridani_worker", "work", "--agent", "local", "--dry-run", *extra],
+        [sys.executable, "-m", "procyon_worker", "work", "--agent", "local", "--dry-run", *extra],
         cwd=REPO,
         capture_output=True,
         text=True,
-        env={**os.environ, "EPSILONERIDANI_STATE": str(tmp / "state")},
+        env={**os.environ, "PROCYON_STATE": str(tmp / "state")},
         timeout=120,
     )
     out = r.stdout + r.stderr

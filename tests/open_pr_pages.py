@@ -18,7 +18,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-import epsiloneridani_worker as tc
+import procyon_worker as tc
 
 fails = 0
 
@@ -43,7 +43,7 @@ def node(number, *, build=None, author="kim", bot=False, labels=("awaiting-revie
         "headRefOid": f"head{number}",
         "headRefName": f"branch-{number}",
         "headRepositoryOwner": {"login": "kim"},
-        "headRepository": {"name": "EpsilonEridani"},
+        "headRepository": {"name": "Procyon"},
         "updatedAt": "2026-09-17T01:00:00Z",
         "author": {"login": author, "__typename": "Bot" if bot else "User"},
         "labels": {"nodes": [{"name": n} for n in labels]},
@@ -64,7 +64,7 @@ class FakeGH(tc.GitHub):
     """A GitHub client whose `gh` calls replay scripted pages and record the argv they were asked for."""
 
     def __init__(self, pages):
-        super().__init__("eic/EpsilonEridani")
+        super().__init__("eic/Procyon")
         self.pages = list(pages)
         self.calls = []
 
@@ -74,18 +74,18 @@ class FakeGH(tc.GitHub):
 
 
 # --- the shape PRInfo receives ---------------------------------------------
-gh = FakeGH([page([node(1, build=("SUCCESS", "2026-09-09T02:34:16Z"), labels=("awaiting-review", "roadmap/X"))])])
+gh = FakeGH([page([node(1, build=("SUCCESS", "2026-09-09T02:34:16Z"), labels=("awaiting-review", "analysis/X"))])])
 pr = tc.PRInfo.from_json(gh.open_prs()[0])
 check("a green head reads as build_success", (pr.build_success, pr.build_failed), (True, False))
 check("the build status timestamp survives", pr.build_status_at, 1788921256)
-check("labels come out of their connection", pr.labels, ("awaiting-review", "roadmap/X"))
+check("labels come out of their connection", pr.labels, ("awaiting-review", "analysis/X"))
 # The freshness key ReviewState reads is carried by this query and nothing else: if it stops arriving,
 # every per-PR comment read silently falls back to the plain TTL and the survey goes linear again.
 check("the PR's updatedAt survives into PRInfo", pr.updated_at, "2026-09-17T01:00:00Z")
 check(
     "head fields carry through",
     (pr.head_oid, pr.head_ref, pr.head_owner, pr.head_repo),
-    ("head1", "branch-1", "kim", "EpsilonEridani"),
+    ("head1", "branch-1", "kim", "Procyon"),
 )
 
 for state, want in (("FAILURE", (False, True)), ("ERROR", (False, True)), ("PENDING", (False, False))):
@@ -103,9 +103,9 @@ check(
 )
 
 # gh spells a Bot author `app/<login>`; matching it keeps the two paths comparable field for field.
-gh = FakeGH([page([node(4, author="epsiloneridani-review-bot", bot=True)])])
+gh = FakeGH([page([node(4, author="procyon-review-bot", bot=True)])])
 pr = tc.PRInfo.from_json(gh.open_prs()[0])
-check("a bot author keeps gh's spelling", (pr.author, pr.author_is_bot), ("app/epsiloneridani-review-bot", True))
+check("a bot author keeps gh's spelling", (pr.author, pr.author_is_bot), ("app/procyon-review-bot", True))
 
 # --- paging ----------------------------------------------------------------
 gh = FakeGH([page([node(1), node(2)], more=True, cursor="C1"), page([node(3)])])

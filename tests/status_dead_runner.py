@@ -23,7 +23,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-import epsiloneridani_worker.worker_manager as wm
+import procyon_worker.worker_manager as wm
 
 fails = 0
 
@@ -38,8 +38,8 @@ def main():
     state = Path(tempfile.mkdtemp(prefix="status-state-"))
     runtime = Path(tempfile.mkdtemp(prefix="status-run-"))
     os.chmod(runtime, 0o700)
-    os.environ["EPSILONERIDANI_WORKERS_STATE_DIR"] = str(state)
-    os.environ["EPSILONERIDANI_RUNTIME_DIR"] = str(runtime)
+    os.environ["PROCYON_WORKERS_STATE_DIR"] = str(state)
+    os.environ["PROCYON_RUNTIME_DIR"] = str(runtime)
     recorded = {
         "off-killed-running": "running",
         "off-killed-backoff": "backoff",

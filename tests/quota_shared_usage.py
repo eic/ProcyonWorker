@@ -19,7 +19,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import epsiloneridani_worker as tc  # noqa: E402
+import procyon_worker as tc  # noqa: E402
 
 fails = 0
 
@@ -34,7 +34,7 @@ def check(name, got, expect):
 
 
 os.environ.pop("CLAUDE_CONFIG_DIR", None)
-root = Path(tempfile.mkdtemp(prefix="epsiloneridani-shared-usage-"))
+root = Path(tempfile.mkdtemp(prefix="procyon-shared-usage-"))
 saved_http = tc.quota._http_get_json
 try:
     source = root / "operator" / ".claude"  # the login every worker mirrors
@@ -44,7 +44,7 @@ try:
         """A worker as isolate_home leaves it: its own home and cache, a marker naming the source."""
         home = root / name
         (home / ".claude").mkdir(parents=True)
-        (home / ".claude" / ".epsiloneridani-creds-source").write_text(str(src))
+        (home / ".claude" / ".procyon-creds-source").write_text(str(src))
         return tc.quota.Quota(SimpleNamespace(home=home, quota_cache=home / "cache"))
 
     a, b = worker("a"), worker("b")

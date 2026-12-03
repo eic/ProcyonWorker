@@ -1,11 +1,11 @@
-# A disposable Linux host for the Tau Ceti worker. The agent runs in host mode inside this
+# A disposable Linux host for the Procyon worker. The agent runs in host mode inside this
 # container; it does not use the more restrictive Bubble sandbox.
 FROM node:22-bookworm
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
-ARG EPSILONERIDANI_LEAN_TOOLCHAIN=leanprover/lean4:v4.32.0
+ARG PROCYON_LEAN_TOOLCHAIN=leanprover/lean4:v4.32.0
 
-# Runtime tools for epsiloneridani and its agents, plus a native toolchain for Lean builds. Debian
+# Runtime tools for procyon and its agents, plus a native toolchain for Lean builds. Debian
 # package revisions deliberately track Bookworm's security repository instead of being frozen.
 # hadolint ignore=DL3008
 RUN apt-get update \
@@ -29,8 +29,8 @@ RUN apt-get update \
 
 # Lean (elan/lake) and uv/uvx. Both installers select binaries for the build architecture.
 RUN curl -fsSL https://elan.lean-lang.org/elan-init.sh | sh -s -- -y \
-    && /root/.elan/bin/elan toolchain install "$EPSILONERIDANI_LEAN_TOOLCHAIN" \
-    && /root/.elan/bin/elan default "$EPSILONERIDANI_LEAN_TOOLCHAIN" \
+    && /root/.elan/bin/elan toolchain install "$PROCYON_LEAN_TOOLCHAIN" \
+    && /root/.elan/bin/elan default "$PROCYON_LEAN_TOOLCHAIN" \
     && curl -LsSf https://astral.sh/uv/install.sh | sh
 
 # Subscription authentication is performed at runtime and persisted by compose.yaml. Pin the
@@ -72,23 +72,23 @@ ENV PATH="/root/.elan/bin:/root/.local/bin:${PATH}" \
 
 # Keep the toolchain layers reusable while making every image contain the exact checked-out
 # worker revision under test (including pull-request changes).
-WORKDIR /opt/epsiloneridani
-COPY epsiloneridani pyproject.toml ./
+WORKDIR /opt/procyon
+COPY procyon pyproject.toml ./
 COPY prompts ./prompts
 COPY scripts ./scripts
-COPY epsiloneridani_worker ./epsiloneridani_worker
+COPY procyon_worker ./procyon_worker
 
-# The refresher is a symlink, not a copy: it imports the rotation core from epsiloneridani_worker, and
-# resolving its own path back to /opt/epsiloneridani is how it finds the package in an image that runs the
+# The refresher is a symlink, not a copy: it imports the rotation core from procyon_worker, and
+# resolving its own path back to /opt/procyon is how it finds the package in an image that runs the
 # worker from a checkout rather than an installed wheel.
-RUN ln -s /opt/epsiloneridani/scripts/oauth_refresh_loop.py /usr/local/bin/epsiloneridani-oauth-refresh \
-    && install -m 0755 scripts/docker-entrypoint /usr/local/bin/epsiloneridani-entrypoint \
-    && chmod 0755 epsiloneridani scripts/oauth_refresh_loop.py scripts/claim.sh scripts/gh-safe-pr-create scripts/git-safe-push \
-    && ./epsiloneridani --help >/dev/null \
-    && git config --system user.name "EpsilonEridani Worker" \
-    && git config --system user.email "epsiloneridani-worker@users.noreply.github.com" \
+RUN ln -s /opt/procyon/scripts/oauth_refresh_loop.py /usr/local/bin/procyon-oauth-refresh \
+    && install -m 0755 scripts/docker-entrypoint /usr/local/bin/procyon-entrypoint \
+    && chmod 0755 procyon scripts/oauth_refresh_loop.py scripts/claim.sh scripts/gh-safe-pr-create scripts/git-safe-push \
+    && ./procyon --help >/dev/null \
+    && git config --system user.name "Procyon Worker" \
+    && git config --system user.email "procyon-worker@users.noreply.github.com" \
     && git config --system credential.https://github.com.helper "" \
     && git config --system --add credential.https://github.com.helper "!gh auth git-credential"
 
-ENTRYPOINT ["/usr/local/bin/epsiloneridani-entrypoint"]
-CMD ["./epsiloneridani", "work", "--loop"]
+ENTRYPOINT ["/usr/local/bin/procyon-entrypoint"]
+CMD ["./procyon", "work", "--loop"]

@@ -2,7 +2,7 @@
 """Worker ids the worker hands out are zero-padded: worker01 ... worker99, then worker100.
 
 An operator renamed their workers worker1-9 to worker01-09 so ids sort the way they count (state
-directories, logs, `workers status`), and then found `epsiloneridani work` without --worker-id still
+directories, logs, `workers status`), and then found `procyon work` without --worker-id still
 creating a state/worker1 beside them. This pins both places ids are chosen:
 
   1. worker_id(n) pads to two digits and grows past 99;
@@ -18,8 +18,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-import epsiloneridani_worker as tc
-import epsiloneridani_worker.worker_manager as wm
+import procyon_worker as tc
+import procyon_worker.worker_manager as wm
 
 cfg = tc.config
 fails = 0

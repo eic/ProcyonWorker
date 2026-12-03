@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Roadmap claim discovery: the worker avoids targets other contributors have claimed on the
+"""Analysis claim discovery: the worker avoids targets other contributors have claimed on the
 intentions board, but not unclaimed intentions or claims held by its own (or operator-named)
 identities. Assigned administrative holds bind every identity.
 
@@ -14,7 +14,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-from epsiloneridani_worker import intentions as it  # noqa: E402
+from procyon_worker import intentions as it  # noqa: E402
 
 fails = 0
 
@@ -26,7 +26,7 @@ def check(name, ok):
 
 
 # --- parse_scope -----------------------------------------------------------
-form_body = """### Roadmap area
+form_body = """### Analysis area
 
 OneParameterSemigroups
 
@@ -46,7 +46,7 @@ check(
 )
 check(
     "parse_scope strips HTML-comment markers",
-    it.parse_scope('### Items in scope\n\nfoo <!--epsiloneridani-claim:v1 {"x":1}--> bar') == "foo bar",
+    it.parse_scope('### Items in scope\n\nfoo <!--procyon-claim:v1 {"x":1}--> bar') == "foo bar",
 )
 check("parse_scope falls back to whole body when no section", it.parse_scope("just a sentence") == "just a sentence")
 check("parse_scope empty -> empty", it.parse_scope("") == "")

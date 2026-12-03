@@ -8,9 +8,9 @@ not. The properties that make it safe to hand to an operator, and that this suit
     named, so the attempt budgets, the daily review cap, a peer's in-progress review and the branch
     claims all still hold. `--pr` is a filter over what the round was already willing to do.
   - it composes with `--only` by intersection, and refuses up front when the two cannot both be
-    honoured (`--only roadmap --pr 5` names a PR that does not exist yet).
+    honoured (`--only analysis --pr 5` names a PR that does not exist yet).
   - it drops the two work units that name no existing PR. A targeted round that finds nothing to do
-    on its targets must not fall through to authoring an unrelated roadmap PR; the operator asked
+    on its targets must not fall through to authoring an unrelated analysis PR; the operator asked
     about those PRs, and doing something else is the wrong answer to that request.
   - when nothing is actionable it says why, PR by PR, and exits without progress.
   - unlike the two review throttles, this one is operator-facing, so it IS documented.
@@ -31,7 +31,7 @@ from types import SimpleNamespace
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-import epsiloneridani_worker as tc
+import procyon_worker as tc
 
 fails = 0
 
@@ -52,8 +52,8 @@ def raises_exit(fn, *args):
     return None
 
 
-# --- parsing: --pr and $EPSILONERIDANI_PR ----------------------------------------------------------------
-os.environ.pop("EPSILONERIDANI_PR", None)
+# --- parsing: --pr and $PROCYON_PR ----------------------------------------------------------------
+os.environ.pop("PROCYON_PR", None)
 check("no flag, no environment -> untargeted", tc.resolve_pr_targets([]), ())
 check("one number", tc.resolve_pr_targets(["412"]), (412,))
 check("a comma list", tc.resolve_pr_targets(["412,415"]), (412, 415))
@@ -99,7 +99,7 @@ check("a repeated # prefix is refused", raises_exit(tc.resolve_pr_targets, ["##4
 check("a non-ASCII digit is refused", raises_exit(tc.resolve_pr_targets, ["\u00b2"]) is not None, True)
 check("surrounding whitespace is still fine", tc.resolve_pr_targets([" 412 , 415 "]), (412, 415))
 
-os.environ["EPSILONERIDANI_PR"] = "77,78"
+os.environ["PROCYON_PR"] = "77,78"
 check("the environment supplies it when the flag is absent", tc.resolve_pr_targets([]), (77, 78))
 check("the flag wins over the environment", tc.resolve_pr_targets(["412"]), (412,))
 check(
@@ -107,19 +107,19 @@ check(
     raises_exit(tc.resolve_pr_targets, [""]) is not None,
     True,
 )
-os.environ["EPSILONERIDANI_PR"] = "nope"
+os.environ["PROCYON_PR"] = "nope"
 check(
-    "a bad environment value names itself", "$EPSILONERIDANI_PR" in (raises_exit(tc.resolve_pr_targets, []) or ""), True
+    "a bad environment value names itself", "$PROCYON_PR" in (raises_exit(tc.resolve_pr_targets, []) or ""), True
 )
-os.environ["EPSILONERIDANI_PR"] = ",,"
+os.environ["PROCYON_PR"] = ",,"
 check(
     "an environment value that names nothing is refused",
     "names no pull request" in (raises_exit(tc.resolve_pr_targets, []) or ""),
     True,
 )
-os.environ["EPSILONERIDANI_PR"] = "   "
+os.environ["PROCYON_PR"] = "   "
 check("a blank environment value is untargeted", tc.resolve_pr_targets([]), ())
-os.environ.pop("EPSILONERIDANI_PR", None)
+os.environ.pop("PROCYON_PR", None)
 
 # --- the flag reaches both `work` and the internal `_round` ---------------------------------------
 probe = argparse.ArgumentParser(prog="probe")
@@ -128,22 +128,22 @@ check("--pr parses as a repeatable flag", probe.parse_args(["--pr", "412", "--pr
 check("absent -> the empty list", probe.parse_args([]).pr, [])
 
 # --- --pr against a task selection that can never honour it ---------------------------------------
-check("no targeting -> nothing to refuse", raises_exit(tc.raise_on_untargetable_tasks, (), ["roadmap"]), None)
+check("no targeting -> nothing to refuse", raises_exit(tc.raise_on_untargetable_tasks, (), ["analysis"]), None)
 check("the full cascade is fine", raises_exit(tc.raise_on_untargetable_tasks, (412,), []), None)
 check("a PR work unit is fine", raises_exit(tc.raise_on_untargetable_tasks, (412,), ["fix", "review"]), None)
 check(
-    "--only roadmap is refused up front",
-    "none of those act on an existing PR" in (raises_exit(tc.raise_on_untargetable_tasks, (412,), ["roadmap"]) or ""),
+    "--only analysis is refused up front",
+    "none of those act on an existing PR" in (raises_exit(tc.raise_on_untargetable_tasks, (412,), ["analysis"]) or ""),
     True,
 )
 check(
-    "--only progress,roadmap is refused too",
-    raises_exit(tc.raise_on_untargetable_tasks, (412,), ["progress", "roadmap"]) is not None,
+    "--only progress,analysis is refused too",
+    raises_exit(tc.raise_on_untargetable_tasks, (412,), ["progress", "analysis"]) is not None,
     True,
 )
 check(
     "one PR work unit among them is enough",
-    raises_exit(tc.raise_on_untargetable_tasks, (412,), ["roadmap", "fix"]),
+    raises_exit(tc.raise_on_untargetable_tasks, (412,), ["analysis", "fix"]),
     None,
 )
 
@@ -257,7 +257,7 @@ def pr_info(number, *, draft=False, green_since=None):
         head_oid=f"head{number}",
         head_ref=f"r{number}",
         head_owner="eic",
-        head_repo="EpsilonEridani",
+        head_repo="Procyon",
         is_draft=draft,
         mergeable="MERGEABLE",
         author="kim-em",
@@ -362,7 +362,7 @@ units, why = round_over(lambda: survey_with(actionable={"review": [1, 2], "fix":
 check("with two targets the cascade's own order wins", units, [("fix", 3)])
 
 # The case the flag exists for: none of the named PRs are actionable. A round with no targeting would
-# fall through to authoring a roadmap PR; a targeted one must not.
+# fall through to authoring a analysis PR; a targeted one must not.
 units, why = round_over(lambda: survey_with(actionable={"review": [1]}), opts_for(prs=[99]))
 check("no target actionable -> nothing is dispatched", units, [])
 check("...and it says which PRs it was asked about", "#99" in (why or ""), True)
@@ -371,7 +371,7 @@ check("...having explained #99 by name", said("--pr #99:"), True)
 
 # An untargeted round in the same situation DOES author, which is what makes the case above a choice.
 units, why = round_over(lambda: survey_with(), opts_for())
-check("without --pr the round still falls through to roadmap", units, [("roadmap", 0)])
+check("without --pr the round still falls through to analysis", units, [("analysis", 0)])
 
 units, why = round_over(lambda: survey_with(progress_due=True), opts_for(prs=[1]))
 check("a due progress report is not a substitute for the named PR", units, [])
@@ -385,7 +385,7 @@ check("...while the exception points at those reasons", "see the per-PR reasons 
 # --- a candidate the cascade offers and dispatch turns down (a peer holds its claim) ----------------
 units, why = round_over(lambda: survey_with(actionable={"review": [1]}), opts_for(prs=[1]), decline={("review", 1)})
 check("a declined target is not worked", units, [])
-check("...and the round does not fall through to roadmap", [s for s, _ in units], [])
+check("...and the round does not fall through to analysis", [s for s, _ in units], [])
 check(
     "...and the decline is reported for that PR, not left implicit", said("--pr #1: review candidate was offered"), True
 )
@@ -393,7 +393,7 @@ check("...and the summary still points somewhere real", "see the per-PR reasons 
 
 # Without targeting the same decline falls through to authoring, as it always has.
 units, why = round_over(lambda: survey_with(actionable={"review": [1]}), opts_for(), decline={("review", 1)})
-check("without --pr a declined candidate still falls through to roadmap", units, [("roadmap", 0)])
+check("without --pr a declined candidate still falls through to analysis", units, [("analysis", 0)])
 
 # A declined target does not stop a second target from being worked.
 units, why = round_over(
@@ -538,7 +538,7 @@ readme = (REPO / "README.md").read_text()
 reference = (REPO / "docs" / "reference.md").read_text()
 check("the README documents the flag", "`--pr`" in readme, True)
 check("the reference documents the flag", "`--pr N[,N...]`" in reference, True)
-check("the reference documents the environment variable", "`EPSILONERIDANI_PR`" in reference, True)
+check("the reference documents the environment variable", "`PROCYON_PR`" in reference, True)
 
 print(f"\n{'PASS' if not fails else 'FAIL'}: {fails} mismatch(es)")
 sys.exit(1 if fails else 0)

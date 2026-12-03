@@ -21,9 +21,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import epsiloneridani_worker as tc
+import procyon_worker as tc
 
-SAME = tc.EPSILONERIDANI_OWNER  # head in the base repo
+SAME = tc.PROCYON_OWNER  # head in the base repo
 FORK = "some-fork-owner"  # head in a fork
 
 

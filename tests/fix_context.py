@@ -11,7 +11,7 @@ text in the prompt, and adds a pre-push `review-local` run of the blocking rubri
   3. every approved rubric's full text is included when the rubrics directory has it;
   4. with no scoreboard, the digest falls back to the prompt's fetch instructions;
   5. the local-review step names the blocking rubrics and the wrapper by absolute path, caps the
-     runs, and is empty in a bubble, with nothing blocking, or with $EPSILONERIDANI_FIX_LOCAL_REVIEW=0;
+     runs, and is empty in a bubble, with nothing blocking, or with $PROCYON_FIX_LOCAL_REVIEW=0;
   6. prompts/fix.md renders with the substitutions and no placeholder left, and the wrapper ships.
 
 Exit 0 = all assertions hold; 1 = a mismatch.
@@ -25,8 +25,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 sys.path.insert(0, str(REPO))
-import epsiloneridani_worker as tc
-from epsiloneridani_worker import fix_context as fc
+import procyon_worker as tc
+from procyon_worker import fix_context as fc
 
 fails = 0
 
@@ -40,7 +40,7 @@ def check(name, ok, detail=""):
 def root(rubric, body, cid, when, reply_to=None):
     return {
         "id": cid,
-        "body": f"<!--epsiloneridani-rubric:{rubric}-->\n{body}",
+        "body": f"<!--procyon-rubric:{rubric}-->\n{body}",
         "updated_at": when,
         "in_reply_to_id": reply_to,
     }

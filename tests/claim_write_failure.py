@@ -20,7 +20,7 @@ REPO = Path(__file__).resolve().parent.parent
 CLAIM_SH = REPO / "scripts" / "claim.sh"
 CLAIMS = "test/claims"
 KEY = "branch/66"
-REF = f"refs/epsiloneridani-claims/{KEY}"
+REF = f"refs/procyon-claims/{KEY}"
 
 SHIM = """#!/usr/bin/env bash
 for a in "$@"; do
@@ -45,7 +45,7 @@ class Sandbox:
             "HOME": str(self.tmp / "home"),
             "CLAIM_REPO": CLAIMS,
             "CLAIM_GITDIR_BASE": str(self.tmp / "claims"),
-            "EPSILONERIDANI_WORKER_ID": "worker-test",
+            "PROCYON_WORKER_ID": "worker-test",
             "REAL_GIT": shutil.which("git"),
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_CONFIG_GLOBAL": os.devnull,

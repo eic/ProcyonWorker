@@ -3,9 +3,9 @@ requires = ["hatchling>=1.27", "hatch-vcs", "hatch-fancy-pypi-readme"]
 build-backend = "hatchling.build"
 
 [project]
-name = "epsiloneridani"
+name = "procyon"
 dynamic = ["version", "readme"]
-description = "Autonomous worker for the eic/EpsilonEridani Lean library"
+description = "Autonomous worker for the eic/Procyon Lean library"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
@@ -28,17 +28,17 @@ classifiers = [
     "Topic :: Software Development :: Build Tools",
 ]
 dependencies = [
-    "epsiloneridani-progress>=0.1.0",
+    "procyon-progress>=0.1.0",
     "rich>=13",
     "textual>=8,<9",
 ]
 
 [project.urls]
-Homepage = "https://github.com/eic/EpsilonEridaniWorker"
-Documentation = "https://github.com/eic/EpsilonEridaniWorker/tree/main/docs"
-Source = "https://github.com/eic/EpsilonEridaniWorker"
-Issues = "https://github.com/eic/EpsilonEridaniWorker/issues"
-Changelog = "https://github.com/eic/EpsilonEridaniWorker/releases"
+Homepage = "https://github.com/eic/ProcyonWorker"
+Documentation = "https://github.com/eic/ProcyonWorker/tree/main/docs"
+Source = "https://github.com/eic/ProcyonWorker"
+Issues = "https://github.com/eic/ProcyonWorker/issues"
+Changelog = "https://github.com/eic/ProcyonWorker/releases"
 
 # The PyPI description is the README, with its relative links (docs/...) made absolute, since PyPI
 # renders the text on its own and a relative link there leads nowhere.
@@ -50,32 +50,30 @@ path = "README.md"
 
 [[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
 pattern = '\]\((?!https?://|#|mailto:)([^)]+)\)'
-replacement = '](https://github.com/eic/EpsilonEridaniWorker/blob/main/\1)'
+replacement = '](https://github.com/eic/ProcyonWorker/blob/main/\1)'
 
 [tool.hatch.version]
 source = "vcs"
 
 [project.scripts]
-epsiloneridani = "epsiloneridani_worker.cli:cli_main"
-tauceti = "epsiloneridani_worker.cli:cli_main"
-eeri = "epsiloneridani_worker.cli:cli_main"
+procyon = "procyon_worker.cli:cli_main"
 
-# The worker is the epsiloneridani_worker/ package. Its prompts/ and scripts/ wrappers live at the repo
-# root for the `./epsiloneridani` shim (HERE resolves to the repo root in a checkout); the wheel bundles
-# them INTO the package (epsiloneridani_worker/{prompts,scripts}) so the same `HERE / "prompts"` lookup
-# works once installed (HERE then resolves to the package dir — see epsiloneridani_worker/paths.py).
+# The worker is the procyon_worker/ package. Its prompts/ and scripts/ wrappers live at the repo
+# root for the `./procyon` shim (HERE resolves to the repo root in a checkout); the wheel bundles
+# them INTO the package (procyon_worker/{prompts,scripts}) so the same `HERE / "prompts"` lookup
+# works once installed (HERE then resolves to the package dir — see procyon_worker/paths.py).
 [tool.hatch.build.targets.wheel]
-packages = ["epsiloneridani_worker"]
+packages = ["procyon_worker"]
 
 [tool.hatch.build.targets.wheel.force-include]
-"prompts" = "epsiloneridani_worker/prompts"
-"scripts" = "epsiloneridani_worker/scripts"
+"prompts" = "procyon_worker/prompts"
+"scripts" = "procyon_worker/scripts"
 
 [tool.ruff]
 target-version = "py311"
 line-length = 120
-# `epsiloneridani` is the program but has no .py extension, so ruff won't pick it up by default.
-extend-include = ["epsiloneridani"]
+# `procyon` is the program but has no .py extension, so ruff won't pick it up by default.
+extend-include = ["procyon"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]
@@ -85,9 +83,9 @@ select = ["E", "F", "W", "I", "B", "UP"]
 ignore = ["E501", "UP031"]
 
 [tool.ruff.lint.per-file-ignores]
-# The ./epsiloneridani shim must put the checkout on sys.path before importing the package, so its
-# `from epsiloneridani_worker.cli import ...` deliberately follows a statement (E402).
-"epsiloneridani" = ["E402"]
-# Each test puts the repo root on sys.path before `import epsiloneridani_worker as tc`, so the package
+# The ./procyon shim must put the checkout on sys.path before importing the package, so its
+# `from procyon_worker.cli import ...` deliberately follows a statement (E402).
+"procyon" = ["E402"]
+# Each test puts the repo root on sys.path before `import procyon_worker as tc`, so the package
 # import deliberately follows statements (E402).
 "tests/*" = ["E402"]

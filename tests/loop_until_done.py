@@ -8,8 +8,8 @@ from types import SimpleNamespace
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-import epsiloneridani_worker as tc
-from epsiloneridani_worker import github, loop
+import procyon_worker as tc
+from procyon_worker import github, loop
 
 fails = 0
 
@@ -88,7 +88,7 @@ check("without the flag it runs on until interrupted", run_loop([], until_done=F
 
 def cli_exit(argv):
     saved_argv = sys.argv
-    sys.argv = ["epsiloneridani", *argv]
+    sys.argv = ["procyon", *argv]
     try:
         tc.cli.main()
     except SystemExit as e:

@@ -5,10 +5,10 @@ Measured on 37 fix rounds since 2026-10-25: half of a round's wall time was buil
 sessions hit the host's thread-creation limit, and cache reads of build logs were the biggest cost.
 Two changes, pinned here:
 
-  1. prefetch_own_outputs: before the agent starts, a host round fetches EpsilonEridani's own
+  1. prefetch_own_outputs: before the agent starts, a host round fetches Procyon's own
      main-built outputs from the public Lake cache, with a config the WORKER writes (never a script
      from the checkout, which on a fix round is the PR's branch). Best effort: a miss, a failure, a
-     timeout or a missing `lake` only logs; $EPSILONERIDANI_OWN_CACHE=0 turns it off; the temporary
+     timeout or a missing `lake` only logs; $PROCYON_OWN_CACHE=0 turns it off; the temporary
      config is removed. Both host call sites fetch before launching the agent.
   2. Every shipped prompt tells the agent to rebuild single modules while iterating, filter its build
      logs, and run the full commands once before pushing, prefix-aware.
@@ -26,7 +26,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 sys.path.insert(0, str(REPO))
-import epsiloneridani_worker as tc
+import procyon_worker as tc
 
 agents = tc.agents
 fails = 0
@@ -75,8 +75,8 @@ def main():
     seen, logs = run_prefetch(ok)
     cmd = seen.get("cmd", [])
     check(
-        "runs lake cache get for EpsilonEridani",
-        cmd[:3] == ["lake", "cache", "get"] and "--repo" in cmd and agents.EPSILONERIDANI in cmd,
+        "runs lake cache get for Procyon",
+        cmd[:3] == ["lake", "cache", "get"] and "--repo" in cmd and agents.PROCYON in cmd,
         cmd,
     )
     check("walks back --max-revs", f"--max-revs={agents.OWN_CACHE_MAX_REVS}" in cmd)
@@ -85,31 +85,31 @@ def main():
     cfg = seen.get("config_text", "")
     check(
         "the worker writes the service config",
-        agents.EPSILONERIDANI_CACHE_ARTIFACT_ENDPOINT in cfg
-        and agents.EPSILONERIDANI_CACHE_REVISION_ENDPOINT in cfg
-        and f'name = "{agents.EPSILONERIDANI_CACHE_SERVICE}"' in cfg,
+        agents.PROCYON_CACHE_ARTIFACT_ENDPOINT in cfg
+        and agents.PROCYON_CACHE_REVISION_ENDPOINT in cfg
+        and f'name = "{agents.PROCYON_CACHE_SERVICE}"' in cfg,
         cfg,
     )
     check("the temporary config is removed", not Path(seen["config_path"]).exists())
-    check("a hit is logged", any("fetched EpsilonEridani's own outputs" in m for m in logs), logs)
+    check("a hit is logged", any("fetched Procyon's own outputs" in m for m in logs), logs)
 
     _, logs = run_prefetch(subprocess.CompletedProcess([], 1, "", "error: no outputs found"))
-    check("a miss is logged as a miss", any("no published EpsilonEridani outputs" in m for m in logs), logs)
-    _, logs = run_prefetch(subprocess.CompletedProcess([], 1, "", "error: eic/EpsilonEridani: output lookup failed"))
+    check("a miss is logged as a miss", any("no published Procyon outputs" in m for m in logs), logs)
+    _, logs = run_prefetch(subprocess.CompletedProcess([], 1, "", "error: eic/Procyon: output lookup failed"))
     check(
         "a failure is logged, not raised",
-        any("fetch failed (error: eic/EpsilonEridani: output lookup failed)" in m for m in logs),
+        any("fetch failed (error: eic/Procyon: output lookup failed)" in m for m in logs),
         logs,
     )
     _, logs = run_prefetch(raises=subprocess.TimeoutExpired(["lake"], 1))
     check("a timeout is logged, not raised", any("did not finish (TimeoutExpired)" in m for m in logs), logs)
     seen, _ = run_prefetch(ok, env="0")
-    check("off with EPSILONERIDANI_OWN_CACHE=0", "cmd" not in seen)
+    check("off with PROCYON_OWN_CACHE=0", "cmd" not in seen)
     seen, _ = run_prefetch(ok, which=None)
     check("skipped without lake", "cmd" not in seen)
 
     print("2) both host call sites fetch before the agent")
-    src = (REPO / "epsiloneridani_worker" / "work_units.py").read_text()
+    src = (REPO / "procyon_worker" / "work_units.py").read_text()
 
     def fetched_before_launch(fetch, launch):
         # By position, not exact text: the fetch is called, and the launch that follows it is the
@@ -123,7 +123,7 @@ def main():
         fetched_before_launch("prefetch_build_caches(co)", "run_agent_host(co"),
     )
     check(
-        "roadmap rounds fetch before the agent",
+        "analysis rounds fetch before the agent",
         fetched_before_launch("prefetch_build_caches(w.cfg.checkout)", "run_agent_host(w.cfg.checkout"),
     )
 
@@ -176,7 +176,7 @@ def main():
         logs,
     )
     deps([ok], env="0")
-    check("off with EPSILONERIDANI_OWN_CACHE=0", not calls)
+    check("off with PROCYON_OWN_CACHE=0", not calls)
 
     order = []
     saved = (agents.prefetch_deps_cache, agents.prefetch_own_outputs)
@@ -186,12 +186,12 @@ def main():
         agents.prefetch_build_caches(Path("."))
     finally:
         agents.prefetch_deps_cache, agents.prefetch_own_outputs = saved
-    check("dependencies first, then EpsilonEridani's own", order == ["deps", "own"], order)
+    check("dependencies first, then Procyon's own", order == ["deps", "own"], order)
 
     print("3) every prompt teaches the iteration loop")
     for p in sorted((tc.paths.HERE / "prompts").glob("*.md")):
         t = p.read_text()
-        check(f"{p.name} says to rebuild single modules", "`__BUILD__lake build EpsilonEridani.Some.Module`" in t)
+        check(f"{p.name} says to rebuild single modules", "`__BUILD__lake build Procyon.Some.Module`" in t)
         check(f"{p.name} says to filter logs", re.search(r"grep -E 'error\|✖' \| head -40", t) is not None)
         check(f"{p.name} keeps the full run before pushing", "Run the full commands above once" in t)
 

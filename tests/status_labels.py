@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Regression guard for the survey's status-label breakdown — the per-round "open PRs" line.
 
-The line replaced a bare non-draft / build-green count with totals bucketed by EpsilonEridani's status labels
+The line replaced a bare non-draft / build-green count with totals bucketed by Procyon's status labels
 (the STATUS_LABELS pipeline), each paired with the subset the worker itself authored. This locks in:
   - every STATUS_LABELS bucket is present and in that fixed order (a zero bucket is still listed);
   - a bucket's total counts open NON-DRAFT PRs carrying that label; drafts never count;
@@ -15,8 +15,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import epsiloneridani_worker as tc
-from epsiloneridani_worker.survey import Survey, bucket_status_labels
+import procyon_worker as tc
+from procyon_worker.survey import Survey, bucket_status_labels
 
 ME = "kim-em"
 PEER = "someone-else"
@@ -35,7 +35,7 @@ def prinfo(number, author, labels, *, draft=False):
             "author": {"login": author},
             "isDraft": draft,
             "labels": [{"name": n} for n in labels],
-            "headRepositoryOwner": {"login": tc.EPSILONERIDANI_OWNER},
+            "headRepositoryOwner": {"login": tc.PROCYON_OWNER},
             "statusCheckRollup": [],
         }
     )
@@ -51,7 +51,7 @@ def main():
             fails += 1
 
     prs = [
-        prinfo(1, ME, ["awaiting-author", "roadmap/PDE"]),
+        prinfo(1, ME, ["awaiting-author", "analysis/PDE"]),
         prinfo(2, PEER, ["awaiting-author"]),
         prinfo(3, ME, ["awaiting-CI"]),
         prinfo(4, PEER, ["ready-to-merge"]),

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run the whole test suite and report pass/fail. Exit 0 only if every test passes.
 #
-# The tests are standalone scripts (not pytest): each loads the `epsiloneridani` program and exits 0/1.
+# The tests are standalone scripts (not pytest): each loads the `procyon` program and exits 0/1.
 # This runner knows how each one wants to be invoked, and which one to skip in a plain CI box:
 #   - most are stdlib-only         -> `uv run python <file>`
 #   - parity_selectors needs a snapshot, not the network -> pass the bundled fixture as its arg
@@ -17,20 +17,20 @@ cd "$(dirname "$0")/.." || exit 1
 FAIL_FAST=0
 [ "${1:-}" = "--fail-fast" ] && FAIL_FAST=1
 
-# An operator's shell often exports worker settings (a ~/.bashrc that sets EPSILONERIDANI_AUTO_REFRESH
+# An operator's shell often exports worker settings (a ~/.bashrc that sets PROCYON_AUTO_REFRESH
 # for their real workers). The tests set what each case needs; inherited values only make a local run
 # disagree with CI, as the quota tests did.
-unset EPSILONERIDANI_AUTO_REFRESH EPSILONERIDANI_QUOTA_IGNORE EPSILONERIDANI_CLAUDE_NO_WEEKLY_CAP \
-  EPSILONERIDANI_CLAUDE_WEEKLY_SCOPE EPSILONERIDANI_AUTHORING_CLAUDE_MODEL \
-  EPSILONERIDANI_CLAUDE_CONFIG_DIR EPSILONERIDANI_ROUND_TIMEOUT EPSILONERIDANI_MAX_OPEN_PRS \
-  EPSILONERIDANI_GEMINI_NO_RENEW EPSILONERIDANI_PACE EPSILONERIDANI_LOCAL_CONTEXT \
-  EPSILONERIDANI_LOCAL_MAX_TOKENS EPSILONERIDANI_CLAUDE_STALE_GATE_S \
-  EPSILONERIDANI_CLAUDE_CREDIT_GUARD_PCT EPSILONERIDANI_CLAUDE_ALLOW_CREDITS \
-  EPSILONERIDANI_RESET_STAGGER_S EPSILONERIDANI_RESET_OFFSET_S \
+unset PROCYON_AUTO_REFRESH PROCYON_QUOTA_IGNORE PROCYON_CLAUDE_NO_WEEKLY_CAP \
+  PROCYON_CLAUDE_WEEKLY_SCOPE PROCYON_AUTHORING_CLAUDE_MODEL \
+  PROCYON_CLAUDE_CONFIG_DIR PROCYON_ROUND_TIMEOUT PROCYON_MAX_OPEN_PRS \
+  PROCYON_GEMINI_NO_RENEW PROCYON_PACE PROCYON_LOCAL_CONTEXT \
+  PROCYON_LOCAL_MAX_TOKENS PROCYON_CLAUDE_STALE_GATE_S \
+  PROCYON_CLAUDE_CREDIT_GUARD_PCT PROCYON_CLAUDE_ALLOW_CREDITS \
+  PROCYON_RESET_STAGGER_S PROCYON_RESET_OFFSET_S \
   CLAUDE_REFRESH_SKEW_S VIRTUAL_ENV
 # Never ask PyPI from a test: `workers status` and the dashboard would otherwise check for an update.
 # tests/update_check.py turns it back on with a stub fetch.
-export EPSILONERIDANI_NO_UPDATE_CHECK=1
+export PROCYON_NO_UPDATE_CHECK=1
 
 # stdlib-only python tests, run with the uv-provided interpreter
 RUN_STDLIB=(
@@ -107,8 +107,8 @@ RUN_STDLIB=(
   review_scheduling.py
   review_state_freshness.py
   review_throttles.py
-  roadmap_backpressure.py
-  roadmap_claims.py
+  analysis_backpressure.py
+  analysis_claims.py
   round_file_changes.py
   round_group_sweep.py
   build_efficiency.py

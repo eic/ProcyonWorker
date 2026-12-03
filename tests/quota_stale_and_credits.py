@@ -12,7 +12,7 @@ after round on that 0% while the window was exhausted by 07:21, until the entry 
 2. Usage credits. With credits enabled, a session past a plan limit keeps running on them, and Claude
    Code has no per-client switch to refuse that. While the endpoint reports `extra_usage.is_enabled`,
    a window at or above CLAUDE_CREDIT_GUARD_PCT blocks launches until it resets; under it, or with
-   credits off, or with EPSILONERIDANI_CLAUDE_ALLOW_CREDITS=1, nothing changes. Both apply to a fresh
+   credits off, or with PROCYON_CLAUDE_ALLOW_CREDITS=1, nothing changes. Both apply to a fresh
    fetch and to a cached reading.
 
 Exit 0 = all assertions hold; 1 = a mismatch.
@@ -26,7 +26,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-import epsiloneridani_worker as tc  # noqa: E402
+import procyon_worker as tc  # noqa: E402
 
 quota = tc.quota
 fails = 0
@@ -76,7 +76,7 @@ def fetched(p):
 
 
 def main():
-    for k in ("EPSILONERIDANI_PACE", "EPSILONERIDANI_CLAUDE_ALLOW_CREDITS"):
+    for k in ("PROCYON_PACE", "PROCYON_CLAUDE_ALLOW_CREDITS"):
         os.environ.pop(k, None)
     gate = quota.CLAUDE_STALE_GATE_S
 
@@ -131,12 +131,12 @@ def main():
             f"{label}: credits off near a limit is unchanged",
             base.available == make(payload(pct + 5, late=True)).available,
         )
-    os.environ["EPSILONERIDANI_CLAUDE_ALLOW_CREDITS"] = "1"
+    os.environ["PROCYON_CLAUDE_ALLOW_CREDITS"] = "1"
     try:
         allowed = fetched(payload(pct + 5, late=True, credits=True))
         check("the opt-in turns the guard off", allowed.available, allowed.error)
     finally:
-        os.environ.pop("EPSILONERIDANI_CLAUDE_ALLOW_CREDITS", None)
+        os.environ.pop("PROCYON_CLAUDE_ALLOW_CREDITS", None)
     check("a missing extra_usage field reads as credits off", not quota._extra_usage_enabled({}))
     check(
         "a non-boolean is_enabled reads as credits off",

@@ -32,7 +32,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import epsiloneridani_worker as tc  # noqa: E402
+import procyon_worker as tc  # noqa: E402
 
 quota = tc.quota
 fails = 0
@@ -49,25 +49,25 @@ def check(name, got, expect):
 
 ENV_KEYS = (
     "CLAUDE_CONFIG_DIR",
-    "EPSILONERIDANI_CLAUDE_ACCOUNTS_DIR",
-    "EPSILONERIDANI_CLAUDE_WEEKLY_SCOPE",
-    "EPSILONERIDANI_CLAUDE_NO_WEEKLY_CAP",
-    "EPSILONERIDANI_CLAUDE_ALLOW_CREDITS",
+    "PROCYON_CLAUDE_ACCOUNTS_DIR",
+    "PROCYON_CLAUDE_WEEKLY_SCOPE",
+    "PROCYON_CLAUDE_NO_WEEKLY_CAP",
+    "PROCYON_CLAUDE_ALLOW_CREDITS",
 )
-root = Path(tempfile.mkdtemp(prefix="epsiloneridani-journal-reading-"))
+root = Path(tempfile.mkdtemp(prefix="procyon-journal-reading-"))
 saved_env = {k: os.environ.get(k) for k in ENV_KEYS}
 saved_http = quota._http_get_json
 try:
     for k in ENV_KEYS:
         os.environ.pop(k, None)
-    os.environ["EPSILONERIDANI_CLAUDE_ACCOUNTS_DIR"] = str(root / "accounts")
+    os.environ["PROCYON_CLAUDE_ACCOUNTS_DIR"] = str(root / "accounts")
 
     src = root / "logins" / "worker27"
     src.mkdir(parents=True)
     (src / ".claude.json").write_text(json.dumps({"oauthAccount": {"accountUuid": "acct-27"}}))
     home = root / "homes" / "worker27"
     (home / ".claude").mkdir(parents=True)
-    (home / ".claude" / ".epsiloneridani-creds-source").write_text(str(src))
+    (home / ".claude" / ".procyon-creds-source").write_text(str(src))
     q = quota.Quota(SimpleNamespace(home=home, quota_cache=home / "cache"))
     journal = quota.claude_spend_journal(home)
     check("the journal is the account's", journal.parent, q._claude_shared_dir())
@@ -194,14 +194,14 @@ try:
     reset_state()
     seed_template(at=now - 2 * 3600)
     write_journal(line(now - 60, 0.2, 0.3))
-    os.environ["EPSILONERIDANI_CLAUDE_WEEKLY_SCOPE"] = "Fable"
+    os.environ["PROCYON_CLAUDE_WEEKLY_SCOPE"] = "Fable"
     check("a model-scoped weekly never reads the headers", quota._journal_windows(journal, time.time(), 1800), None)
-    os.environ.pop("EPSILONERIDANI_CLAUDE_WEEKLY_SCOPE")
-    os.environ["EPSILONERIDANI_CLAUDE_NO_WEEKLY_CAP"] = "1"
+    os.environ.pop("PROCYON_CLAUDE_WEEKLY_SCOPE")
+    os.environ["PROCYON_CLAUDE_NO_WEEKLY_CAP"] = "1"
     write_journal(line(now - 60, 0.2, None))
     found = quota._journal_windows(journal, time.time(), 1800)
     check("without a weekly cap, the session alone suffices", found is not None and list(found[0]), ["five_hour"])
-    os.environ.pop("EPSILONERIDANI_CLAUDE_NO_WEEKLY_CAP")
+    os.environ.pop("PROCYON_CLAUDE_NO_WEEKLY_CAP")
 
     print("5b) the template survives a bootstrap's cache wipe")
     reset_state()

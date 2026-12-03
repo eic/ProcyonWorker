@@ -3,7 +3,7 @@
 
 Checks the riskiest jq→Python ports — the pure-over-the-PR-list selectors that don't depend on the
 per-PR scoreboard ledger — by running the EXACT round.sh jq strings against a snapshot of `gh pr list`
-and comparing to epsiloneridani's Python classifications. Ledger-dependent kinds (review/fix/abandon) are
+and comparing to procyon's Python classifications. Ledger-dependent kinds (review/fix/abandon) are
 validated separately by live behavior; this harness covers the mechanical list filtering.
 
 Usage:
@@ -21,9 +21,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 
-# Load the `epsiloneridani` single-file program as a module (no .py extension; main() is guarded).
+# Load the `procyon` single-file program as a module (no .py extension; main() is guarded).
 sys.path.insert(0, str(REPO))
-import epsiloneridani_worker as tc
+import procyon_worker as tc
 
 FIELDS = [
     "number",
@@ -42,8 +42,8 @@ except tc.Die:
     # This harness compares jq-vs-Python agreement, not specific PRs, so it holds for any login.
     # When `gh` isn't authenticated (e.g. in CI), fall back to a placeholder so it still runs; the
     # bot/fork/bump partitions of the fixture are exercised regardless of who ME is.
-    ME = "epsiloneridani-ci-placeholder"
-EPSILONERIDANI = tc.EPSILONERIDANI
+    ME = "procyon-ci-placeholder"
+PROCYON = tc.PROCYON
 
 # jq mirror of PRInfo.from_json's build signal: the commit STATUS (a StatusContext with
 # context=="build", carrying `state`) is the sole authority — that is what branch protection and the
@@ -63,7 +63,7 @@ def jq(data, expr, args=None):
 
 def fetch_live():
     p = subprocess.run(
-        ["gh", "pr", "list", "--repo", EPSILONERIDANI, "--state", "open", "--limit", "200", "--json", ",".join(FIELDS)],
+        ["gh", "pr", "list", "--repo", PROCYON, "--state", "open", "--limit", "200", "--json", ",".join(FIELDS)],
         text=True,
         capture_output=True,
     )
@@ -97,7 +97,7 @@ def run_checks(data, label):
 
     # tended = a PR the maintenance stages act on: ours OR a FIRST-PARTY bot PR (bot-authored with its
     # head branch in the base repo — the review bot's bump PRs; a fork/external bot is excluded).
-    OWNER = tc.EPSILONERIDANI_OWNER
+    OWNER = tc.PROCYON_OWNER
     tended = '(.author.login=="%s" or (.author.is_bot and .headRepositoryOwner.login=="%s"))' % (ME, OWNER)
 
     def is_tended(p):

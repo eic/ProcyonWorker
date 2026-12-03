@@ -1,6 +1,6 @@
 # Docker deployment
 
-The Compose deployment packages EpsilonEridaniWorker, Lean, GitHub CLI, Codex, Claude
+The Compose deployment packages ProcyonWorker, Lean, GitHub CLI, Codex, Claude
 Code, and the checksum-pinned Kiro CLI for an unattended Linux host.
 
 ## Requirements
@@ -28,7 +28,7 @@ Start the worker and follow its logs:
 
 ```bash
 docker compose up -d
-docker compose logs -f epsiloneridani claude-refresh codex-refresh
+docker compose logs -f procyon claude-refresh codex-refresh
 ```
 
 Starting the deployment also starts the credential refreshers. They copy access-only
@@ -36,7 +36,7 @@ credentials into the volumes mounted by the worker, so they must run before chec
 the worker environment. Once they have started, an optional check is:
 
 ```bash
-docker compose run --rm epsiloneridani ./epsiloneridani doctor
+docker compose run --rm procyon ./procyon doctor
 ```
 
 Codex, Claude, and Kiro credentials should report `[ok]` when configured. Missing `bubble`, `incus`, and `pi`
@@ -48,14 +48,14 @@ sandboxing or the DeepSeek and MiniMax agents.
 Pass options to the long-running worker when starting it:
 
 ```bash
-EPSILONERIDANI_WORKER_ARGS="--only roadmap --roadmap-only Topology" docker compose up -d
+PROCYON_WORKER_ARGS="--only analysis --analysis-only Topology" docker compose up -d
 ```
 
 To keep those options for future `docker compose up` commands, put the setting in
 `.env` at the repository root instead:
 
 ```dotenv
-EPSILONERIDANI_WORKER_ARGS=--only roadmap --roadmap-only Topology
+PROCYON_WORKER_ARGS=--only analysis --analysis-only Topology
 ```
 
 Then apply it normally:
@@ -64,7 +64,7 @@ Then apply it normally:
 docker compose up -d
 ```
 
-The options are appended to `epsiloneridani work --loop`. Edit or remove the line and run
+The options are appended to `procyon work --loop`. Edit or remove the line and run
 `docker compose up -d` again to change or clear them; credentials and worker data are
 retained.
 
@@ -83,7 +83,7 @@ operator-installed `pi` runner). You can inspect either balance without sending
 a model prompt:
 
 ```bash
-docker compose run --rm epsiloneridani ./epsiloneridani usage --json
+docker compose run --rm procyon ./procyon usage --json
 ```
 
 ## Operations
@@ -131,10 +131,10 @@ The refreshers check once a minute, renew within 90 minutes of expiry, avoid rot
 more than once per 10 minutes, and back off to 15 minutes after errors. Advanced
 deployments can override these service environment variables:
 
-- `EPSILONERIDANI_REFRESH_POLL_SECONDS`
-- `EPSILONERIDANI_REFRESH_SKEW_SECONDS`
-- `EPSILONERIDANI_REFRESH_MIN_INTERVAL_SECONDS`
-- `EPSILONERIDANI_REFRESH_MAX_BACKOFF_SECONDS`
+- `PROCYON_REFRESH_POLL_SECONDS`
+- `PROCYON_REFRESH_SKEW_SECONDS`
+- `PROCYON_REFRESH_MIN_INTERVAL_SECONDS`
+- `PROCYON_REFRESH_MAX_BACKOFF_SECONDS`
 
 ## Security
 
@@ -143,4 +143,4 @@ Bubble round. Agents can access their provider access tokens and the GitHub cred
 and have unrestricted network access. Use it only on a trusted, dedicated Docker host.
 
 The deployment was adapted from
-[eohjelle/EpsilonEridaniWorker-docker](https://github.com/eohjelle/EpsilonEridaniWorker-docker).
+[eohjelle/ProcyonWorker-docker](https://github.com/eohjelle/ProcyonWorker-docker).

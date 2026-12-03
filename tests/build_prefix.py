@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""$EPSILONERIDANI_BUILD_PREFIX puts a command (typically `srun ...`) in front of every compile-heavy
+"""$PROCYON_BUILD_PREFIX puts a command (typically `srun ...`) in front of every compile-heavy
 command the shipped prompts tell the agent to run.
 
 On a cluster login node the worker's own limits (here a 36 GiB address-space cap) make Lean's thread
@@ -27,7 +27,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 sys.path.insert(0, str(REPO))
-import epsiloneridani_worker as tc
+import procyon_worker as tc
 
 agents = tc.agents
 PROMPTS = tc.paths.HERE / "prompts"
@@ -43,7 +43,7 @@ SUBS = dict(
     CLAIMED="none",
     FORK="f",
     WORKERID="w",
-    ROADMAP_DIR="/r",
+    PLANS_DIR="/r",
     REVIEW_DIR="/v",
     RUBRICS="/u",
     SOURCE_GUIDANCE="",
@@ -115,7 +115,7 @@ def main():
     check("bubble round renders unprefixed", prefix not in render(PROMPTS / "fix.md", prefix, bubble=True))
 
     print("5) every shipped call site passes the substitutions")
-    src = (REPO / "epsiloneridani_worker" / "work_units.py").read_text()
+    src = (REPO / "procyon_worker" / "work_units.py").read_text()
     shipped = re.findall(r'fill_prompt\(\s*HERE / "prompts"', src)
     check("three shipped call sites", len(shipped) == 3, len(shipped))
     check("each passes build_prompt_subs", src.count("**build_prompt_subs(") == len(shipped))

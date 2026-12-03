@@ -1,21 +1,21 @@
-# EpsilonEridani Worker
+# Procyon Worker
 
-`epsiloneridani` keeps the [EpsilonEridani](https://github.com/eic/EpsilonEridani) Lean
+`procyon` keeps the [Procyon](https://github.com/eic/Procyon) Lean
 library moving, using a "bring your own agent" approach. Run it with no command
 and you get a dashboard of the work the queue needs right now: PRs to review,
-fixes a review asked for, a Mathlib bump that needs adapting, roadmap targets.
+fixes a review asked for, a Mathlib bump that needs adapting, analysis targets.
 From there you launch whatever you want. Pin a worker to one kind of work with
 `--only` (a reviewer, a fixer, an author), or hand the whole thing to `--loop`
 and let it pick the most useful job each round until you stop it.
 
 It runs as your authenticated `gh` account: you set up `gh auth`, the worker acts
 as that account, and it treats that account's own PRs as the ones it tends. The
-repo is hardwired to `eic/EpsilonEridani`. This is an operator's tool for that
+repo is hardwired to `eic/Procyon`. This is an operator's tool for that
 project, not a general framework. You author through **your own fork**: the worker
-forks `eic/EpsilonEridani` once, automatically, pushes authored branches and
+forks `eic/Procyon` once, automatically, pushes authored branches and
 fixes there, and opens PRs from it, so you do **not** need write access to the
 canonical repo. (A fine-grained token scoped only to the canonical repo is not
-enough.) Set `EPSILONERIDANI_FORK=<owner>/<repo>` to use an existing fork instead.
+enough.) Set `PROCYON_FORK=<owner>/<repo>` to use an existing fork instead.
 
 Run as many workers as you like: they take a lease on each job so two of them
 never write the same report or fix the same PR, and that needs no setup and no
@@ -43,24 +43,24 @@ additional requirements; see [the sandbox notes](docs/sandbox.md).
 Install it as a tool, no clone needed:
 
 ```bash
-uv tool install git+https://github.com/eic/EpsilonEridaniWorker
+uv tool install git+https://github.com/eic/ProcyonWorker
 
-epsiloneridani doctor                     # report the tools and credentials this host can use
-epsiloneridani                            # the dashboard: see the available work, launch it
-epsiloneridani status                     # the same survey, non-interactive (--json for scripts)
-epsiloneridani usage --json               # prompt-free Kiro/OpenRouter credit telemetry
-epsiloneridani work --only review         # one round of a specific kind of work, then exit
-epsiloneridani work --loop --only review  # a focused worker: keep reviewing (or fix / roadmap / ...)
-epsiloneridani work --loop                # fully automatic: keep picking the most useful job
+procyon doctor                     # report the tools and credentials this host can use
+procyon                            # the dashboard: see the available work, launch it
+procyon status                     # the same survey, non-interactive (--json for scripts)
+procyon usage --json               # prompt-free Kiro/OpenRouter credit telemetry
+procyon work --only review         # one round of a specific kind of work, then exit
+procyon work --loop --only review  # a focused worker: keep reviewing (or fix / analysis / ...)
+procyon work --loop                # fully automatic: keep picking the most useful job
 ```
 
-Ctrl-C stops the current round and exits. From a clone you can run `./epsiloneridani`
+Ctrl-C stops the current round and exits. From a clone you can run `./procyon`
 instead, a small PEP 723 `uv` shim that runs the same package; every command
 below works either way, and this README writes the installed form.
 
 ## The dashboard
 
-Bare `epsiloneridani` opens an interactive dashboard ([Textual](https://textual.textualize.io/)).
+Bare `procyon` opens an interactive dashboard ([Textual](https://textual.textualize.io/)).
 The table lists each kind of work with a number, how many PRs are ready, and a
 sample. The survey is fetched once in the background and refreshed on `r` (or
 every 90s), so moving the cursor never re-queries GitHub. It reacts to single
@@ -69,11 +69,11 @@ keypresses, no Enter:
 | Key | Action |
 |-----|--------|
 | `↑` / `↓` (or `k` / `j`) | move the cursor between kinds |
-| `→` / `←` | expand / collapse the selected kind — list its PRs with titles (or, on `roadmap`, the areas) |
+| `→` / `←` | expand / collapse the selected kind — list its PRs with titles (or, on `analysis`, the areas) |
 | `Enter` | run one round of the selected kind |
 | `1`–`7` | run one round of that numbered kind directly |
 | `l` / `L` | add a persistent worker for the auto cascade / selected kind |
-| `o` / `x` | pick the single roadmap area (`--roadmap-only`) / edit the skipped areas (`--roadmap-skip`) |
+| `o` / `x` | pick the single analysis area (`--analysis-only`) / edit the skipped areas (`--analysis-skip`) |
 | `m` / `s` | cycle the agent / toggle the sandbox (host ↔ bubble) |
 | `w` | switch between available Work and desired/actual Workers |
 | `r` / `c` / `q` | refresh / copy the launch command to the clipboard / quit |
@@ -81,12 +81,12 @@ keypresses, no Enter:
 In the Workers view, arrows select a worker, Space persists enabled/disabled
 desired state, Ctrl-R restarts it, and Enter follows its current logfile.
 
-Your agent, sandbox, and roadmap selections persist in `dashboard.json` under
-the EpsilonEridani config directory, so the dashboard reopens where you left it. They
-are dashboard-only: a bare `epsiloneridani work` never reads them, and an explicit
-`EPSILONERIDANI_ROADMAP_ONLY` or `EPSILONERIDANI_ROADMAP_SKIP` in the environment still wins.
+Your agent, sandbox, and analysis selections persist in `dashboard.json` under
+the Procyon config directory, so the dashboard reopens where you left it. They
+are dashboard-only: a bare `procyon work` never reads them, and an explicit
+`PROCYON_ANALYSIS_ONLY` or `PROCYON_ANALYSIS_SKIP` in the environment still wins.
 Clone-based and installed invocations share this user-level file. Over a pipe or
-with no TTY the dashboard prints a one-shot snapshot instead. Use `epsiloneridani
+with no TTY the dashboard prints a one-shot snapshot instead. Use `procyon
 status` in scripts.
 
 ## What a round does
@@ -96,13 +96,13 @@ A round does exactly one unit of work: the first of these that applies.
 | Step | What it does |
 |------|--------------|
 | **Rebase** | Reconcile one of our conflicting PRs, or a fork update requested by the merge sweep for the current head. Both use the existing per-PR rebase-attempt cap; `keep` pauses recovery. |
-| **Bump** | Adapt a red `bump-mathlib/` PR (the review bot opens those to move the Mathlib dependency forward) so `EpsilonEridani/` builds against the new Mathlib. The worker never opens a bump itself. |
-| **Lint repair** | Fix `EpsilonEridani/` on a red `lint-repair/` PR. PR builds lint only the modules a change touches, so EpsilonEridani's daily full lint opens one of these when main carries environment-lint violations elsewhere (for example, a new simp lemma that takes an older one out of simp normal form). The worker never opens one itself. |
-| **Progress** | When the global eight-hour cadence is due, update one roadmap's generated `STATUS.md` and `PROGRESS.md` through EpsilonEridaniProgress. |
+| **Bump** | Adapt a red `bump-mathlib/` PR (the review bot opens those to move the Mathlib dependency forward) so `Procyon/` builds against the new Mathlib. The worker never opens a bump itself. |
+| **Lint repair** | Fix `Procyon/` on a red `lint-repair/` PR. PR builds lint only the modules a change touches, so Procyon's daily full lint opens one of these when main carries environment-lint violations elsewhere (for example, a new simp lemma that takes an older one out of simp normal form). The worker never opens one itself. |
+| **Progress** | When the global eight-hour cadence is due, update one analysis's generated `STATUS.md` and `PROGRESS.md` through ProcyonProgress. |
 | **Fix CI** | Repair one of our PRs whose `build` check is red. It cannot be reviewed until it builds, so this comes before Fix. |
 | **Fix** | Address the review findings on one of our PRs: fix the code, or contest a wrong finding on its thread. |
-| **Review** | Review an open PR whose head is green but not yet reviewed, with the `epsiloneridani-review` engine. Maintenance on our own PRs takes priority so author-action work (`ci-failed` or `awaiting-author`) cannot be starved by unrelated reviews. |
-| **Roadmap** | Otherwise, open a new PR advancing a [roadmap](https://github.com/eic/EpsilonEridaniRoadmaps) target. |
+| **Review** | Review an open PR whose head is green but not yet reviewed, with the `procyon-review` engine. Maintenance on our own PRs takes priority so author-action work (`ci-failed` or `awaiting-author`) cannot be starved by unrelated reviews. |
+| **Analysis** | Otherwise, open a new PR advancing a [analysis](https://github.com/eic/ProcyonAnalyses) target. |
 
 Review selection is cooperative across community workers. The worker named by
 the latest scoreboard gets a 20-minute first-refusal window on that PR's next
@@ -116,7 +116,7 @@ A PR round (rebase, bump, lint repair, fix CI, fix) commits and pushes from insi
 the agent. When the agent is cut off first (the 5-hour limit, the round timeout, a
 stopped service), the next round keeps what it left: its commits on top of the PR
 head, plus any uncommitted edits as one WIP commit, go into a git bundle under
-`$EPSILONERIDANI_SALVAGE_DIR` (default `<install>/state/salvage`). The PR's next
+`$PROCYON_SALVAGE_DIR` (default `<install>/state/salvage`). The PR's next
 host round, on any worker of the install, replays them onto the PR head if the PR
 has not moved since, with the edits back as edits, and tells the agent what it is
 resuming. If the PR moved, the work is set aside in `superseded/` rather than
@@ -131,7 +131,7 @@ to do", so a transient outage never falls through to authoring.
 
 A review has two outputs with different roles. The head-pinned scoreboard posted
 on the PR is the live verdict that auto-merge reads. Detailed run records are also
-kept in a local outbox for the public EpsilonEridaniData analytics/provenance archive;
+kept in a local outbox for the public ProcyonData analytics/provenance archive;
 failure or lack of permission to publish that archive does not stop the posted
 review from counting.
 
@@ -147,31 +147,31 @@ applies. `--only <task>[,<task>...]` pins it to particular kinds, and `--skip`
 drops kinds from the cascade (the two combine by subtraction):
 
 ```bash
-epsiloneridani work --loop --only review     # only review open PRs
-epsiloneridani work --loop --only fix,fix-ci # only tend to our own PRs
-epsiloneridani work --loop --skip roadmap    # everything except authoring new PRs
+procyon work --loop --only review     # only review open PRs
+procyon work --loop --only fix,fix-ci # only tend to our own PRs
+procyon work --loop --skip analysis    # everything except authoring new PRs
 ```
 
-Roadmap rounds steer toward one area, a subdirectory of the
-[roadmap](https://github.com/eic/EpsilonEridaniRoadmaps):
+Analysis rounds steer toward one area, a subdirectory of the
+[analysis](https://github.com/eic/ProcyonAnalyses):
 
-- `--roadmap-only <area>` pins it. An empty value means all areas. With nothing
+- `--analysis-only <area>` pins it. An empty value means all areas. With nothing
   set, each round picks a fresh random area, so an unpinned `--loop` roams the
-  whole roadmap over time.
-- `--roadmap-skip <area>[,<area>...]` excludes areas from both the random pick
-  and the all-areas case. `--roadmap-only` wins on overlap.
+  whole analysis over time.
+- `--analysis-skip <area>[,<area>...]` excludes areas from both the random pick
+  and the all-areas case. `--analysis-only` wins on overlap.
 - `--source <path-or-url>` adapts compatible material from an existing repository,
-  and needs the roadmap phase enabled plus one pinned area. It is supplementary:
-  the agent prioritizes the roadmap as written, then review-quality library code,
+  and needs the analysis phase enabled plus one pinned area. It is supplementary:
+  the agent prioritizes the analysis as written, then review-quality library code,
   and only then migration of the source.
 
 ```bash
-epsiloneridani work --only roadmap --roadmap-only Topology --source ../existing-library
+procyon work --only analysis --analysis-only Topology --source ../existing-library
 ```
 
-Roadmap workers also avoid finer-grained targets other contributors have claimed
+Analysis workers also avoid finer-grained targets other contributors have claimed
 on the [intentions board](https://github.com/leanprover-community/intentions).
-Adjust with `--roadmap-extra-identities` (logins that count as your own side) or
+Adjust with `--analysis-extra-identities` (logins that count as your own side) or
 turn it off with `--ignore-claims`; see [the reference](docs/reference.md).
 Assigned intentions carrying the maintainer-applied `administrative-hold` label are binding for
 every worker, including the assignee's own workers, and cannot be disabled by those options.
@@ -183,16 +183,16 @@ the flag, or pass a comma list; a leading `#` is fine) points it at particular
 pull requests instead:
 
 ```bash
-epsiloneridani work --pr 412                  # whatever the cascade wants to do to #412
-epsiloneridani work --pr 412,415 --only fix   # only those PRs, and only the fix unit
-epsiloneridani work --pr 412 --dry-run        # what it would do to #412, doing nothing
+procyon work --pr 412                  # whatever the cascade wants to do to #412
+procyon work --pr 412,415 --only fix   # only those PRs, and only the fix unit
+procyon work --pr 412 --dry-run        # what it would do to #412, doing nothing
 ```
 
 `--pr` only ever *removes* work. It cannot make a PR actionable that the round
 had already passed over, so a spent attempt budget, a peer's in-progress review,
 the daily review cap and the branch claims all still hold: "work on these PRs"
 means "of the work you were already willing to do, only this". Progress and
-roadmap rounds name no existing PR, so a targeted round drops them rather than
+analysis rounds name no existing PR, so a targeted round drops them rather than
 quietly authoring something unrelated when the named PRs turn out to have
 nothing to do, and it makes no GitHub writes at all about PRs you did not name —
 not even the tracking issue an untargeted round files for a PR whose review
@@ -211,7 +211,7 @@ why, one line per PR you named, before it exits without progress:
   --pr #415: review: daily cap 3/3 reached
 ```
 
-`$EPSILONERIDANI_PR` is the environment equivalent, which is how a
+`$PROCYON_PR` is the environment equivalent, which is how a
 [managed worker](docs/workers.md) gets one through its `env` table. Under
 `--loop` the targeting is re-applied every round, so a targeted loop backs off
 rather than wandering onto other work.
@@ -229,19 +229,19 @@ rather than wandering onto other work.
 | `deepseek` | `deepseek/deepseek-v4-pro` via OpenRouter + [`pi`](https://github.com/badlogic/pi-mono) | pay-per-token (`OPENROUTER_API_KEY`) |
 | `minimax` | `minimax/minimax-m3` via OpenRouter + `pi` | pay-per-token (`OPENROUTER_API_KEY`) |
 
-Set a default with `EPSILONERIDANI_AGENT`. Kiro and the OpenRouter agents are unpaced
+Set a default with `PROCYON_AGENT`. Kiro and the OpenRouter agents are unpaced
 and never run on their own; you have to ask for them by name. Kiro always passes
 an exact model ID and first checks that the logged-in account advertises it—its
 Auto router is never used. For example:
 
 ```bash
-epsiloneridani work --agent kiro                              # exact gpt-5.6-sol
-epsiloneridani work --agent kiro --author-model claude-opus-5
+procyon work --agent kiro                              # exact gpt-5.6-sol
+procyon work --agent kiro --author-model claude-opus-5
 ```
 
 Run `kiro-cli chat --list-models --format json` to see which exact IDs your
 account currently has. `KIRO_API_KEY` is supported for headless runs; when set,
-EpsilonEridani isolates Kiro's browser-login store so the persisted login cannot take
+Procyon isolates Kiro's browser-login store so the persisted login cannot take
 precedence over the key.
 
 For an explicit provider, `--author-model` and `--author-effort` override the
@@ -251,14 +251,14 @@ and sandbox.
 
 ### Credit telemetry
 
-`epsiloneridani usage` reads Kiro subscription credits and OpenRouter balances without
+`procyon usage` reads Kiro subscription credits and OpenRouter balances without
 sending a model prompt. It is observability only and never changes provider
 selection or loop pacing:
 
 ```bash
-epsiloneridani usage --provider kiro
-epsiloneridani usage --provider openrouter --json
-epsiloneridani usage --kiro-burn-rate 2.4 --openrouter-burn-rate 1.50
+procyon usage --provider kiro
+procyon usage --provider openrouter --json
+procyon usage --kiro-burn-rate 2.4 --openrouter-burn-rate 1.50
 ```
 
 The optional burn rates estimate rounds remaining. Kiro is queried through its
@@ -268,18 +268,18 @@ ACP `usage` command and fractional `used`/`limit` values are preserved. An
 
 ### Which account: `--account`
 
-EpsilonEridani spends whatever account the agent CLIs are already logged into. If you
+Procyon spends whatever account the agent CLIs are already logged into. If you
 have several ChatGPT accounts and care which one pays, `--account` makes that
 explicit:
 
 ```bash
-epsiloneridani doctor                 # shows which Codex account the credential is for
-epsiloneridani work --agent codex --account you@example.com
+procyon doctor                 # shows which Codex account the credential is for
+procyon work --agent codex --account you@example.com
 ```
 
 It is a check, never a switch: a credential for a different account exits the
 round before spending anything. Codex only, because its credential carries the
-account identity and `codex login status` will not show it. To run EpsilonEridani on one
+account identity and `codex login status` will not show it. To run Procyon on one
 account while your interactive `codex` keeps another, give it a private
 credential directory with `CODEX_HOME`; see
 [the reference](docs/reference.md#codex-accounts).
@@ -315,21 +315,21 @@ describe what you want, and a manager keeps reality matching it. Nothing needs t
 exist first:
 
 ```bash
-epsiloneridani workers add                        # an enabled worker1, the whole cascade
-epsiloneridani workers add reviewer --only review # a focused, named worker
-epsiloneridani workers                            # desired and actual state
-epsiloneridani workers logs --follow reviewer     # its durable console log
+procyon workers add                        # an enabled worker1, the whole cascade
+procyon workers add reviewer --only review # a focused, named worker
+procyon workers                            # desired and actual state
+procyon workers logs --follow reviewer     # its durable console log
 ```
 
 `add` writes the definition to `workers.toml`, under
-`$XDG_CONFIG_HOME/epsiloneridani/` or the platform default, and starts a manager. From
+`$XDG_CONFIG_HOME/procyon/` or the platform default, and starts a manager. From
 there, `enable`, `disable`, `restart`, and `remove` adjust one worker each. The
 manager validates the whole file before applying it, starts missing enabled
 workers, gracefully stops disabled or removed ones, restarts only definitions
 that changed, and backs off repeated failures.
 
-For fields that `add` does not expose, run `epsiloneridani workers edit`, validate with
-`epsiloneridani workers apply --check`, then apply. Editing while the manager runs is
+For fields that `add` does not expose, run `procyon workers edit`, validate with
+`procyon workers apply --check`, then apply. Editing while the manager runs is
 safe: it keeps the last valid generation if the new file fails validation. A
 later `enable`, `disable`, `add`, or `remove` rewrites the file canonically and
 drops comments and hand formatting.
@@ -339,9 +339,9 @@ an existing manager over to a native user service that survives logout and
 returns after a reboot:
 
 ```bash
-epsiloneridani workers manager-stop --leave-workers
-epsiloneridani workers service install
-epsiloneridani workers service status
+procyon workers manager-stop --leave-workers
+procyon workers service install
+procyon workers service status
 ```
 
 This installs a systemd user service on Linux or a LaunchAgent on macOS. Omit
@@ -352,21 +352,21 @@ that worker's state, checkout, review store, and logs, and isolates its mutable
 agent credentials where the platform allows, so credential refreshes don't race.
 Workers coordinate through GitHub rather than through each other, so adding
 workers adds throughput. Ad-hoc rounds take the same id through
-`epsiloneridani work --worker-id alice`.
+`procyon work --worker-id alice`.
 
 [The workers documentation](docs/workers.md) has the full `workers.toml` schema,
 every action, the credential isolation rules, and the tmux viewer.
 
 ## Pacing against quota
 
-`epsiloneridani` paces Codex and Claude against their session and weekly subscription
+`procyon` paces Codex and Claude against their session and weekly subscription
 limits with no setup beyond logging in with the official CLIs. A provider is
 available only while its used percentage is strictly below the budget for the
 elapsed fraction of every reported window; `--agent auto` prefers Codex, to spare
 the scarcer Opus, falls back to Claude, and sleeps when neither has room. A
 provider held back by the pace line wakes when the rising budget overtakes its
 usage, which is normally well before the window resets. Usage it cannot read
-counts as unavailable rather than free. The dashboard and `epsiloneridani status` show
+counts as unavailable rather than free. The dashboard and `procyon status` show
 current usage and why a provider is waiting.
 
 | Control | Effect |
@@ -377,8 +377,8 @@ current usage and why a provider is waiting.
 | `--ignore-quota` | Ignore soft pacing for an explicit `--agent codex` or `--agent claude`; hard limits still apply |
 | `--quota-cmd CMD` | Your own pacer, run as `<cmd> <agent>`: the first stdout token is the model to run; empty output means wait |
 
-`EPSILONERIDANI_PACE` and `EPSILONERIDANI_QUOTA_CMD` set the corresponding controls by
-default. After a Claude window resets, `epsiloneridani` may make one small request to
+`PROCYON_PACE` and `PROCYON_QUOTA_CMD` set the corresponding controls by
+default. After a Claude window resets, `procyon` may make one small request to
 start its usage clock, but only after it has found work and confirmed the other
 window has room.
 [The quota notes](docs/quota.md) cover credential sources, the macOS Keychain,
@@ -387,8 +387,8 @@ and that bootstrap in detail.
 ## Further documentation
 
 - [Persistent workers](docs/workers.md): the `workers.toml` schema, every
-  `epsiloneridani workers` action, state on disk, and running past logout.
-- [`epsiloneridani work` reference](docs/reference.md): every flag and environment
+  `procyon workers` action, state on disk, and running past logout.
+- [`procyon work` reference](docs/reference.md): every flag and environment
   variable.
 - [Quota and pacing](docs/quota.md): credential sources, Claude's two windows,
   and the window bootstrap.

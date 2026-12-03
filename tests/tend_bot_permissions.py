@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-survey_mod = importlib.import_module("epsiloneridani_worker.survey")
+survey_mod = importlib.import_module("procyon_worker.survey")
 
 
 def pr(number, author, *, bot=False, owner="contributor", head="feature", failed=False, conflicting=False):
@@ -16,7 +16,7 @@ def pr(number, author, *, bot=False, owner="contributor", head="feature", failed
         "headRefOid": f"head-{number}",
         "headRefName": head,
         "headRepositoryOwner": {"login": owner},
-        "headRepository": {"name": "EpsilonEridani"},
+        "headRepository": {"name": "Procyon"},
         "statusCheckRollup": ([{"context": "build", "state": "FAILURE"}] if failed else []),
         "author": {"login": author, "is_bot": bot},
         "mergeable": "CONFLICTING" if conflicting else "MERGEABLE",
@@ -25,11 +25,11 @@ def pr(number, author, *, bot=False, owner="contributor", head="feature", failed
 
 RAW = [
     pr(1, "me", failed=True),
-    pr(2, "review-bot", bot=True, owner=survey_mod.EPSILONERIDANI_OWNER, failed=True, conflicting=True),
-    pr(3, "review-bot", bot=True, owner=survey_mod.EPSILONERIDANI_OWNER, head="bump-mathlib/test", failed=True),
-    pr(6, "review-bot", bot=True, owner=survey_mod.EPSILONERIDANI_OWNER, head="lint-repair/main", failed=True),
+    pr(2, "review-bot", bot=True, owner=survey_mod.PROCYON_OWNER, failed=True, conflicting=True),
+    pr(3, "review-bot", bot=True, owner=survey_mod.PROCYON_OWNER, head="bump-mathlib/test", failed=True),
+    pr(6, "review-bot", bot=True, owner=survey_mod.PROCYON_OWNER, head="lint-repair/main", failed=True),
     pr(4, "external-bot", bot=True, owner="external", conflicting=True),
-    pr(5, "peer", owner=survey_mod.EPSILONERIDANI_OWNER, conflicting=True),
+    pr(5, "peer", owner=survey_mod.PROCYON_OWNER, conflicting=True),
 ]
 
 

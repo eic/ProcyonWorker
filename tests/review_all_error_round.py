@@ -30,7 +30,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-import epsiloneridani_worker as tc  # noqa: E402
+import procyon_worker as tc  # noqa: E402
 
 wu = tc.work_units
 fails = 0

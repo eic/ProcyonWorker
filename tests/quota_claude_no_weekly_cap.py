@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""$EPSILONERIDANI_CLAUDE_NO_WEEKLY_CAP: some Claude seats only ever meter the 5-hour session window —
+"""$PROCYON_CLAUDE_NO_WEEKLY_CAP: some Claude seats only ever meter the 5-hour session window —
 their usage endpoint's weekly fields stay null FOREVER, not just through the post-reset gap the
 bootstrap (quota_claude_bootstrap.py) is for. Nothing in a single reading can tell those two apart, so
 this is an explicit operator declaration, not an inference. Without it, an always-null weekly window
@@ -11,7 +11,7 @@ Properties under test:
     OFF unless the operator turns it on;
   - with the flag on, the weekly window is dropped entirely: not read, not idle, not bootstrap-eligible,
     and availability is decided from the session window alone;
-  - the flag is read live from the env, like the other operator dials (roadmap_only, auto_refresh), so
+  - the flag is read live from the env, like the other operator dials (analysis_only, auto_refresh), so
     it can be toggled between calls without reconstructing anything.
 
 Dependency-free; no network.
@@ -25,7 +25,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-import epsiloneridani_worker as tc
+import procyon_worker as tc
 
 fails = 0
 
@@ -37,8 +37,8 @@ def check(name, got, want):
     fails += not ok
 
 
-os.environ["EPSILONERIDANI_PACE"] = "0:0,100:100"  # identity curve: budget == elapsed%
-os.environ.pop("EPSILONERIDANI_CLAUDE_NO_WEEKLY_CAP", None)
+os.environ["PROCYON_PACE"] = "0:0,100:100"  # identity curve: budget == elapsed%
+os.environ.pop("PROCYON_CLAUDE_NO_WEEKLY_CAP", None)
 
 q = tc.Quota.__new__(tc.Quota)  # the pure parse only reaches self for a staticmethod
 
@@ -70,7 +70,7 @@ check(
 )
 
 # --- on: the weekly window is dropped, not merely ignored ------------------------------------------
-os.environ["EPSILONERIDANI_CLAUDE_NO_WEEKLY_CAP"] = "1"
+os.environ["PROCYON_CLAUDE_NO_WEEKLY_CAP"] = "1"
 p = q._claude_from_payload(NO_WEEKLY_PAYLOAD)
 check("flag on: only the session window is read", [w.name for w in p.windows], ["session"])
 check("flag on: claude IS available on a healthy session window alone", (p.available, p.model), (True, "opus"))
@@ -84,12 +84,12 @@ p = q._claude_from_payload({"five_hour": OVER_BUDGET_SESSION, "seven_day": None}
 check("flag on: an over-pace session still blocks", p.available, False)
 
 # --- live, per-call: toggling the env is seen without reconstructing anything ----------------------
-os.environ.pop("EPSILONERIDANI_CLAUDE_NO_WEEKLY_CAP", None)
+os.environ.pop("PROCYON_CLAUDE_NO_WEEKLY_CAP", None)
 p = q._claude_from_payload(NO_WEEKLY_PAYLOAD)
 check("turning the flag back off is picked up live", [w.name for w in p.windows], ["session", "weekly"])
 
-os.environ.pop("EPSILONERIDANI_CLAUDE_NO_WEEKLY_CAP", None)
-os.environ.pop("EPSILONERIDANI_PACE", None)
+os.environ.pop("PROCYON_CLAUDE_NO_WEEKLY_CAP", None)
+os.environ.pop("PROCYON_PACE", None)
 
 print(f"\n{'PASS' if fails == 0 else f'FAIL ({fails})'}")
 sys.exit(1 if fails else 0)

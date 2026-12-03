@@ -9,16 +9,16 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from epsiloneridani_worker.github import GitHub
+from procyon_worker.github import GitHub
 
-survey_mod = importlib.import_module("epsiloneridani_worker.survey")
+survey_mod = importlib.import_module("procyon_worker.survey")
 HEAD = "a" * 40
 
 
-def request(head=HEAD, author="epsiloneridani-review-bot[bot]"):
+def request(head=HEAD, author="procyon-review-bot[bot]"):
     return {
         "author": author,
-        "body": f"Merge-queue recovery for head `{head[:7]}`.\n\n<!--epsiloneridani-rebase:v1 {head}-->",
+        "body": f"Merge-queue recovery for head `{head[:7]}`.\n\n<!--procyon-rebase:v1 {head}-->",
     }
 
 
@@ -34,14 +34,14 @@ def test_trusted_paginated_comments():
                 [
                     {
                         **request(),
-                        "body": request()["body"].replace("epsiloneridani-rebase", "epsiloneridani-merge-stalled"),
+                        "body": request()["body"].replace("procyon-rebase", "procyon-merge-stalled"),
                     }
                 ],
                 False,
             ),
             ([{**request(), "body": "Quoted text\n" + request()["body"]}], False),
-            ([{"author": "epsiloneridani-review-bot[bot]", "body": None}], False),
-            ([{"author": "epsiloneridani-review-bot[bot]", "body": []}], False),
+            ([{"author": "procyon-review-bot[bot]", "body": None}], False),
+            ([{"author": "procyon-review-bot[bot]", "body": []}], False),
             ([None, [], request()], True),
         ]:
             response.stdout = "\n".join(json.dumps(row) for row in rows)
@@ -63,7 +63,7 @@ def pr(number, *, author="me", labels=("needs-rebase",), head=HEAD, conflicting=
         "headRefOid": head,
         "headRefName": "feature",
         "headRepositoryOwner": {"login": author},
-        "headRepository": {"name": "EpsilonEridani"},
+        "headRepository": {"name": "Procyon"},
         "author": {"login": author},
         "statusCheckRollup": [],
         "mergeable": "CONFLICTING" if conflicting else "MERGEABLE",

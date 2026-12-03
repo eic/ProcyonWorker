@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""claim.sh must refuse to take, renew, release or check a claim when EPSILONERIDANI_WORKER_ID is unset.
+"""claim.sh must refuse to take, renew, release or check a claim when PROCYON_WORKER_ID is unset.
 
 The owner id used to default to `hostname-$$`, a different owner for every claim.sh process, so a claim
 taken by one call read as "held by another" on the next, and git-safe-push then failed closed with
@@ -20,7 +20,7 @@ GIT_SAFE_PUSH = REPO / "scripts" / "git-safe-push"
 GH_SAFE_PR_CREATE = REPO / "scripts" / "gh-safe-pr-create"
 CLAIMS = "test/claims"
 KEY = "author/Area/target"
-REF = f"refs/epsiloneridani-claims/{KEY}"
+REF = f"refs/procyon-claims/{KEY}"
 
 
 class Sandbox:
@@ -28,7 +28,7 @@ class Sandbox:
         self.tmp = Path(tempfile.mkdtemp(prefix="claim-worker-id-"))
         self.remote = self.tmp / "remote.git"
         subprocess.run(["git", "init", "-q", "--bare", str(self.remote)], check=True)
-        base = {k: v for k, v in os.environ.items() if k != "EPSILONERIDANI_WORKER_ID"}
+        base = {k: v for k, v in os.environ.items() if k != "PROCYON_WORKER_ID"}
         self.env = {
             **base,
             "HOME": str(self.tmp / "home"),
@@ -48,7 +48,7 @@ class Sandbox:
     def run(self, argv, wid=None, **extra):
         env = {**self.env, **extra}
         if wid is not None:
-            env["EPSILONERIDANI_WORKER_ID"] = wid
+            env["PROCYON_WORKER_ID"] = wid
         return subprocess.run([str(a) for a in argv], env=env, capture_output=True, text=True, cwd=self.tmp)
 
     def claim(self, *args, wid=None):
@@ -77,14 +77,14 @@ def owner_commands_fail_without_worker_id():
     with Sandbox() as s:
         r = s.claim("acquire", KEY)
         assert r.returncode == 2, f"acquire rc={r.returncode}, want 2: {r.stderr}"
-        assert "EPSILONERIDANI_WORKER_ID" in r.stderr, f"acquire did not name the variable: {r.stderr!r}"
+        assert "PROCYON_WORKER_ID" in r.stderr, f"acquire did not name the variable: {r.stderr!r}"
         assert not s.remote_oid(), "acquire without a worker id created a claim ref"
         assert s.claim("acquire", KEY, wid="w1").returncode == 0
         before = s.remote_oid()
         for cmd in ("renew", "release", "holds"):
             r = s.claim(cmd, KEY)
             assert r.returncode == 2, f"{cmd} rc={r.returncode}, want 2: {r.stderr}"
-            assert "EPSILONERIDANI_WORKER_ID" in r.stderr, f"{cmd} did not name the variable: {r.stderr!r}"
+            assert "PROCYON_WORKER_ID" in r.stderr, f"{cmd} did not name the variable: {r.stderr!r}"
         assert s.remote_oid() == before, "a command without a worker id changed the claim ref"
 
 
@@ -108,9 +108,9 @@ def a_stable_worker_id_recognises_its_own_claim():
 def git_safe_push_reports_a_missing_worker_id():
     with Sandbox() as s:
         assert s.claim("acquire", KEY, wid="w1").returncode == 0
-        r = s.run([GIT_SAFE_PUSH, "some-branch"], EPSILONERIDANI_CLAIM_KEY=KEY, EPSILONERIDANI_CLAIM_SH=str(CLAIM_SH))
+        r = s.run([GIT_SAFE_PUSH, "some-branch"], PROCYON_CLAIM_KEY=KEY, PROCYON_CLAIM_SH=str(CLAIM_SH))
         assert r.returncode != 0, "git-safe-push went ahead without a worker id"
-        assert "EPSILONERIDANI_WORKER_ID" in r.stderr, f"no mention of the variable: {r.stderr!r}"
+        assert "PROCYON_WORKER_ID" in r.stderr, f"no mention of the variable: {r.stderr!r}"
         assert "another agent took over" not in r.stderr, f"misreported as a lost lease: {r.stderr!r}"
 
 
@@ -119,11 +119,11 @@ def gh_safe_pr_create_reports_a_missing_worker_id():
         assert s.claim("acquire", KEY, wid="w1").returncode == 0
         r = s.run(
             [GH_SAFE_PR_CREATE, "--title", "t"],
-            EPSILONERIDANI_AUTHOR_CLAIM_KEY=KEY,
-            EPSILONERIDANI_CLAIM_SH=str(CLAIM_SH),
+            PROCYON_AUTHOR_CLAIM_KEY=KEY,
+            PROCYON_CLAIM_SH=str(CLAIM_SH),
         )
         assert r.returncode != 0, "gh-safe-pr-create went ahead without a worker id"
-        assert "EPSILONERIDANI_WORKER_ID" in r.stderr, f"no mention of the variable: {r.stderr!r}"
+        assert "PROCYON_WORKER_ID" in r.stderr, f"no mention of the variable: {r.stderr!r}"
         assert "another agent took the target" not in r.stderr, f"misreported as a lost lease: {r.stderr!r}"
 
 

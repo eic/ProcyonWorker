@@ -1,4 +1,4 @@
-# Semantic desired state for `epsiloneridani workers`.
+# Semantic desired state for `procyon workers`.
 version = 1
 
 [[workers]]
@@ -15,15 +15,15 @@ ignore_quota = true
 [[workers]]
 id = "worker3"
 enabled = true
-only = ["roadmap", "fix", "fix-ci"]
-roadmap_only = "RepresentationTheory"
+only = ["analysis", "fix", "fix-ci"]
+analysis_only = "RepresentationTheory"
 source = "https://github.com/FormalFrontier/Etingof-RepresentationTheory-draft1"
 
 # An unattended Claude worker on its own login, so renewals by other workers or an interactive
-# `claude` cannot revoke its tokens mid-round. Log it in once: `epsiloneridani workers login worker4`.
+# `claude` cannot revoke its tokens mid-round. Log it in once: `procyon workers login worker4`.
 [[workers]]
 id = "worker4"
 enabled = true
 agent = "claude"
 auto_refresh = true
-claude_config_dir = "~/.config/epsiloneridani/claude/worker4"
+claude_config_dir = "~/.config/procyon/claude/worker4"

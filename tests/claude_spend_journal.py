@@ -6,11 +6,11 @@ reading. Estimating usage between readings needs to know what each run spent, wh
 reports in its `result` (a cost estimate and tokens per model) and its rate_limit_event headers. Until
 now the transcript kept only the turn count and duration. Pinned:
 
-  1. A run through run_agent_proc writes one JSON line to <credential source>/.epsiloneridani-quota/
+  1. A run through run_agent_proc writes one JSON line to <credential source>/.procyon-quota/
      spend.jsonl: worker, label, rc, start and end, spend (cost, tokens, per model) and the last
      rate-limit headers per window, and logs the spend in the main log.
   2. Separate logins for one account write one journal, in the account's directory. Under an
-     isolated home the journal follows the .epsiloneridani-creds-source marker to the real
+     isolated home the journal follows the .procyon-creds-source marker to the real
      credential dir, which is where the shared usage reading lives too.
   3. A failed run is journaled as well, with its rc; one that reported no spend is journaled with spend
      null rather than skipped; one interrupted mid-run (the worker stopped) keeps what it had reported,
@@ -30,7 +30,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-import epsiloneridani_worker as tc  # noqa: E402
+import procyon_worker as tc  # noqa: E402
 
 agents = tc.agents
 quota = tc.quota
@@ -109,9 +109,9 @@ def main():
         for k in (
             "HOME",
             "CLAUDE_CONFIG_DIR",
-            "EPSILONERIDANI_WORKER_ID",
-            "EPSILONERIDANI_STREAM",
-            "EPSILONERIDANI_CLAUDE_ACCOUNTS_DIR",
+            "PROCYON_WORKER_ID",
+            "PROCYON_STREAM",
+            "PROCYON_CLAUDE_ACCOUNTS_DIR",
         )
     }
     try:
@@ -123,8 +123,8 @@ def main():
             real.mkdir()
             os.environ["HOME"] = str(home)
             os.environ["CLAUDE_CONFIG_DIR"] = str(real)
-            os.environ["EPSILONERIDANI_WORKER_ID"] = "worker27"
-            os.environ.pop("EPSILONERIDANI_STREAM", None)
+            os.environ["PROCYON_WORKER_ID"] = "worker27"
+            os.environ.pop("PROCYON_STREAM", None)
 
             print("1) a run is journaled")
             rc, out = run(tmp, EVENTS)
@@ -154,7 +154,7 @@ def main():
             print("2) an isolated home journals at the real credential source")
             iso = tmp / "iso-claude"
             iso.mkdir()
-            (iso / ".epsiloneridani-creds-source").write_text(str(real) + "\n")
+            (iso / ".procyon-creds-source").write_text(str(real) + "\n")
             os.environ["CLAUDE_CONFIG_DIR"] = str(iso)
             run(tmp, EVENTS)
             check("appended to the real dir's journal", len(journal(real)) == 2)
@@ -180,20 +180,20 @@ def main():
             os.environ["CLAUDE_CONFIG_DIR"] = str(iso)
 
             accounts = tmp / "accounts"
-            os.environ["EPSILONERIDANI_CLAUDE_ACCOUNTS_DIR"] = str(accounts)
+            os.environ["PROCYON_CLAUDE_ACCOUNTS_DIR"] = str(accounts)
             for wid in ("worker01", "worker03"):
                 d = tmp / "logins" / wid
                 d.mkdir(parents=True)
                 (d / ".claude.json").write_text(json.dumps({"oauthAccount": {"accountUuid": "acct-shared"}}))
                 os.environ["CLAUDE_CONFIG_DIR"] = str(d)
-                os.environ["EPSILONERIDANI_WORKER_ID"] = wid
+                os.environ["PROCYON_WORKER_ID"] = wid
                 run(tmp, EVENTS)
             shared = quota.claude_quota_dir(home)
             check("separate logins for one account share one journal", shared.parent == accounts, shared)
             lines = [json.loads(x) for x in (shared / quota.CLAUDE_SPEND_JOURNAL_FILE).read_text().splitlines()]
             check("...with a line from each worker", [x["worker"] for x in lines] == ["worker01", "worker03"], lines)
-            os.environ.pop("EPSILONERIDANI_CLAUDE_ACCOUNTS_DIR", None)
-            os.environ["EPSILONERIDANI_WORKER_ID"] = "worker27"
+            os.environ.pop("PROCYON_CLAUDE_ACCOUNTS_DIR", None)
+            os.environ["PROCYON_WORKER_ID"] = "worker27"
             os.environ["CLAUDE_CONFIG_DIR"] = str(iso)
 
             print("3) failures and other providers")

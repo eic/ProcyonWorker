@@ -1,0 +1,911 @@
+"""procyon_worker.tui — the survey renderer (Rich, for `status`) and the Textual dashboard + launcher
+that bare `procyon` opens."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+from .agents import _shq
+from .config import Config, _only_label, _skip_label, analysis_areas, analysis_only, analysis_skip
+from .constants import ALLOWED_TASKS, PROCYON, KIND_BY_NAME, KIND_KEYS, MAX_OPEN_PRS
+from .github import GitHub
+from .paths import entry_cmd
+from .quota import Quota, _read_json_file, quota_line
+from .review_state import ReviewState
+from .survey import Candidate, Counters, Survey, survey
+from .worker_manager import (
+    WorkersError,
+    _format_age,
+    add_dashboard_worker,
+    config_home,
+    default_workers_config,
+    load_worker_specs,
+    manager_request,
+    restart_worker,
+    set_worker_enabled,
+    update_cache_path,
+    worker_snapshots,
+)
+
+
+def _sample(cands: list[Candidate], n: int = 3) -> str:
+    nums = [f"#{c.pr}" for c in cands]
+    head = " ".join(nums[:n])
+    return head + (f" +{len(nums) - n}" if len(nums) > n else "")
+
+
+# The survey row policy — shared by the Rich snapshot (render_survey) and the Textual dashboard
+# (_render_table) so the two can't drift (e.g. the daily-capped note that once showed only in the
+# snapshot). Each renderer keeps its own styling/escaping; these decide only WHAT text a row carries.
+
+
+def _kind_note(sv: Survey, name: str) -> tuple[str, str]:
+    """(ready, note) for a non-analysis kind row. Note text is safe ASCII (PR numbers + counts), so
+    neither renderer needs to escape it."""
+    wk = sv.kind(name)
+    ready = str(wk.count) if wk.count else "—"
+    extra = f"  (+{len(wk.suppressed)} past-budget)" if wk.suppressed else ""
+    if name == "review" and sv.review_capped:
+        capped = ",".join("#" + str(p) for p, _ in sv.review_capped[:5])
+        extra += f"  ({len(sv.review_capped)} daily-capped: {capped})"
+    note = (_sample(wk.actionable) or "") + extra
+    if name == "bump" and not wk.actionable and not wk.suppressed:
+        note = "no broken bump-mathlib PR"
+    if name == "lint-repair" and not wk.actionable and not wk.suppressed:
+        note = "no red lint-repair PR"
+    if name == "progress":
+        # Not about a PR of ours, so the candidate carries pr=0 and _sample's "#0" says nothing. The
+        # cadence verdict is the useful cell, whether a report is due or not.
+        cands = wk.actionable or wk.suppressed
+        note = cands[0].reason if cands else "not checked (shallow survey)"
+        ready = "1" if wk.actionable else "—"
+    return ready, note
+
+
+def _analysis_note(sv: Survey, esc=lambda s: s) -> tuple[str, str]:
+    """(ready, note) for the analysis header row. `esc` escapes the external area names for the
+    markup-interpreting Rich renderer; the Textual renderer passes them through unchanged."""
+    skip_note = f"  (skip: {esc(', '.join(sv.analysis_skip))})" if sv.analysis_skip else ""
+    only = esc(sv.analysis_only)
+    if sv.analysis_backpressure:
+        return "⛔", f"backpressure: {sv.n_mine_open}/{MAX_OPEN_PRS} open in scope  (only: {only}){skip_note}"
+    return "∞", f"only: {only}{skip_note}"
+
+
+def _expansion_rows(sv: Survey, name: str, titles: dict, areas: list | None) -> list[tuple[str, str]]:
+    """The sub-rows under an expanded kind, as (label, note) plain-text pairs. `label` already carries
+    the "    └ " tree prefix (the KIND column); `note` is the trailing text (the SAMPLE / NOTE column).
+    Each renderer applies its own dim styling/escaping."""
+    if name == "analysis":
+        if not areas:
+            return [("    └ (areas unavailable)", "")]
+        skip = set(sv.analysis_skip)
+        rows = []
+        # In "auto" mode no area is pinned (a random one is picked per round), so no row is marked
+        # "← only" — the intended display.
+        for a in ["(all areas)"] + list(areas):
+            active = a == sv.analysis_only or (a == "(all areas)" and sv.analysis_only in ("", "any"))
+            tag = "← only" if active else ("(skipped)" if a in skip else "")
+            rows.append((f"    └ {a}", tag))
+        return rows
+    wk = sv.kind(name)
+    cands = [(c, False) for c in wk.actionable] + [(c, True) for c in wk.suppressed]
+    if not cands:
+        return [("    └ (none)", "")]
+    rows = []
+    for c, supp in cands:
+        title = titles.get(c.pr) or c.reason or ""
+        rows.append((f"    └ #{c.pr}", title + ("  (past-budget)" if supp else "")))
+    return rows
+
+
+def render_survey(
+    sv: Survey,
+    console,
+    quota_snap: dict | None = None,
+    selected: str | None = None,
+    expanded: set | None = None,
+    areas: list | None = None,
+) -> None:
+    """Render the survey table. `selected` (a kind name) is highlighted as the arrow-key cursor;
+    `expanded` (a set of kind names) get their candidate PRs listed beneath them, one per row, with
+    the PR title — and an expanded `analysis` lists the `areas` instead. Pass None for all
+    (e.g. from `procyon status`) for the plain table."""
+    from rich.markup import escape  # PR titles / areas / errors are external text — escape before markup
+    from rich.panel import Panel
+    from rich.table import Table
+
+    if sv.github_failed:
+        console.print(
+            Panel(
+                "[bold red]GitHub fetch failed[/] — survey unavailable.\n" + escape("\n".join(sv.errors)),
+                title="procyon",
+            )
+        )
+        return
+
+    expanded = expanded or set()
+    titles = {p.number: p.title for p in sv.open_prs}
+
+    header = f"[bold]{PROCYON}[/]   worker: {sv.worker_id}   open: {sv.status_label_line()}"
+    if quota_snap is not None:
+        header += "\nquota: " + quota_line(quota_snap)
+    console.print(Panel(header, title="procyon"))
+
+    t = Table(show_header=True, header_style="bold")
+    # The "#" is the key you press in the TUI to run one round of that kind (matches KIND_KEYS).
+    t.add_column("#", justify="right")
+    t.add_column("KIND")
+    t.add_column("READY", justify="right")
+    t.add_column("SAMPLE / NOTE")
+    for name in ALLOWED_TASKS:
+        num = KIND_BY_NAME[name]
+        is_sel = name == selected
+        style = "reverse" if is_sel else None  # the arrow-key cursor
+        kind_cell = ("▸ " if is_sel else "  ") + name  # marker survives even without color
+        ready, note = _analysis_note(sv, escape) if name == "analysis" else _kind_note(sv, name)
+        t.add_row(num, kind_cell, ready, note, style=style)
+        if name in expanded:  # tree-style PR / area list under the expanded kind
+            for label, tag in _expansion_rows(sv, name, titles, areas):
+                t.add_row("", escape(label), "", escape(tag), style="dim")
+    console.print(t)
+
+    nxt = sv.next_auto_stage
+    console.print(f"\nNext auto round would: [bold]{nxt.upper() if nxt else 'NOTHING (no eligible work)'}[/]")
+
+
+def launch_cmd(
+    only: str | None,
+    model_dial: str,
+    bubble: bool,
+    loop: bool,
+    analysis_only: str | None = None,
+    analysis_skip: str | None = None,
+) -> list[str]:
+    """Build the exact `procyon work` command a TUI action runs/spawns (also shown via 'copy command').
+    `analysis_only`/`analysis_skip` (the raw env values for the current analysis dials) are embedded as
+    --analysis-only/--analysis-skip so the copied/logged command reproduces what [o]/[x] set instead of
+    silently reverting to the shell default. They are passed through verbatim (an explicit empty string
+    is meaningful and overrides an inherited env var), and only omitted when unset (None)."""
+    cmd = entry_cmd() + ["work"]
+    if loop:
+        cmd.append("--loop")
+    if only:
+        cmd += ["--only", only]
+    if model_dial != "auto":
+        cmd += ["--agent", model_dial]
+    if bubble:
+        cmd.append("--bubble")
+    if analysis_only is not None:
+        cmd += ["--analysis-only", analysis_only]
+    if analysis_skip is not None:
+        cmd += ["--analysis-skip", analysis_skip]
+    return cmd
+
+
+def _prefs_path(cfg: Config) -> Path:
+    """Where the dashboard remembers its dials, beside the persistent worker configuration."""
+    return config_home() / "dashboard.json"
+
+
+def load_dashboard_prefs(cfg: Config) -> dict:
+    """The dashboard's last-used dials (model, sandbox, analysis only/skip), so the picker reopens where
+    the operator left it."""
+    return _read_json_file(_prefs_path(cfg)) or {}
+
+
+def save_dashboard_prefs(cfg: Config, prefs: dict) -> None:
+    p = _prefs_path(cfg)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(prefs, indent=2))
+
+
+def _dashboard_app(cfg, loader=None):
+    """Build the Textual dashboard App. Split from cmd_tui so a headless test can drive it with
+    App.run_test(); `loader` (a callable returning (survey, quota_snap, areas)) defaults to a live
+    GitHub fetch but is stubbed in tests. ALL Textual imports live here so every non-TUI path stays
+    stdlib + rich only — the same lazy-import discipline `rich` already follows."""
+    from rich.panel import Panel
+    from rich.text import Text
+    from textual import work
+    from textual.app import App, ComposeResult
+    from textual.binding import Binding
+    from textual.containers import Vertical
+    from textual.screen import ModalScreen
+    from textual.widgets import DataTable, Footer, Input, Label, OptionList, Static
+    from textual.widgets.option_list import Option
+
+    MODELS = ["auto", "codex", "claude", "kiro", "deepseek", "minimax", "gemini"]
+
+    class WorkGrid(DataTable):
+        # Never take focus: the App owns ↑/↓/←/→ (move + expand/collapse). If the table grabbed focus
+        # on mount it would swallow the arrows as its own scroll, which is exactly the lag-era feel we
+        # are replacing. Modals (OptionList / Input) are focusable, so their arrows still work there.
+        can_focus = False
+
+    def default_loader():
+        gh = GitHub()
+        sv = survey(cfg, gh, ReviewState(cfg, gh), Counters(cfg), deep=True)
+        _, q = Quota(cfg).choose(None)
+        areas = analysis_areas(gh)  # [] on failure; the area picker falls back to free text
+        return sv, q, areas
+
+    load = loader or default_loader
+
+    # Restore the operator's last-used dials. An explicit PROCYON_ANALYSIS_ONLY/SKIP in the environment
+    # (exported, or passed by a parent) always wins over the saved one; otherwise apply the saved value
+    # to the env now so BOTH the survey display and any round launched from here inherit it. This is the
+    # ONLY place a saved value is read — it is dashboard-scoped: a bare `procyon work` never loads prefs
+    # (cmd_work resolves these from the env + the live area list only), so the saved pref cannot leak
+    # into a CLI run; rounds launched from here carry it via explicit --analysis-only/--analysis-skip flags.
+    prefs = load_dashboard_prefs(cfg)
+    if "PROCYON_ANALYSIS_ONLY" not in os.environ and isinstance(prefs.get("analysis_only"), str):
+        os.environ["PROCYON_ANALYSIS_ONLY"] = prefs["analysis_only"]
+    if "PROCYON_ANALYSIS_SKIP" not in os.environ and isinstance(prefs.get("analysis_skip"), str):
+        os.environ["PROCYON_ANALYSIS_SKIP"] = prefs["analysis_skip"]
+
+    class OnlyPicker(ModalScreen):
+        """Arrow-key picker over the analysis areas — the modal cousin of the dashboard cursor."""
+
+        BINDINGS = [Binding("escape", "cancel", "cancel"), Binding("q", "cancel", "cancel")]
+
+        def __init__(self, options, current):
+            super().__init__()
+            self._options = options
+            self._current = current
+
+        def compose(self) -> ComposeResult:
+            ol = OptionList(*[Option(o) for o in self._options])
+            yield Vertical(
+                Label("analysis only (single area)", classes="title"),
+                ol,
+                Label("↑/↓ move · Enter select · Esc cancel", classes="hint"),
+                id="dialog",
+            )
+
+        def on_mount(self) -> None:
+            ol = self.query_one(OptionList)
+            if self._current in self._options:
+                ol.highlighted = self._options.index(self._current)
+            ol.focus()
+
+        def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+            self.dismiss(self._options[event.option_index])
+
+        def action_cancel(self) -> None:
+            self.dismiss(None)
+
+    class TextPrompt(ModalScreen):
+        """Free-text input for the analysis dials (the single-area fallback when the area list can't be
+        fetched, and the comma-separated skip list)."""
+
+        BINDINGS = [Binding("escape", "cancel", "cancel")]
+
+        def __init__(self, prompt, current):
+            super().__init__()
+            self._prompt = prompt
+            self._current = current or ""
+
+        def compose(self) -> ComposeResult:
+            yield Vertical(
+                Label(self._prompt, classes="title"),
+                Input(value=self._current),
+                Label("Enter accept · Esc cancel", classes="hint"),
+                id="dialog",
+            )
+
+        def on_mount(self) -> None:
+            self.query_one(Input).focus()
+
+        def on_input_submitted(self, event: Input.Submitted) -> None:
+            self.dismiss(event.value)
+
+        def action_cancel(self) -> None:
+            self.dismiss(None)
+
+    class CommandScreen(ModalScreen):
+        """Show the exact `procyon work` commands the current dials would run; the one-round form is
+        also placed on the clipboard so it can be pasted into another shell."""
+
+        BINDINGS = [
+            Binding("escape", "close", "close"),
+            Binding("enter", "close", "close"),
+            Binding("q", "close", "close"),
+            Binding("space", "close", "close"),
+        ]
+
+        def __init__(self, one, loop, copied):
+            super().__init__()
+            self._one, self._loop, self._copied = one, loop, copied
+
+        def compose(self) -> ComposeResult:
+            body = Text()
+            body.append("one round:\n", style="bold")
+            body.append("  " + self._one + "\n\n")
+            body.append("loop:\n", style="bold")
+            body.append("  " + self._loop)
+            if self._copied:
+                body.append("\n\ncopied the one-round command to the clipboard", style="green")
+            yield Vertical(Static(body), Label("press any key to close", classes="hint"), id="dialog")
+
+        def on_key(self, event) -> None:
+            self.dismiss(None)
+
+        def action_close(self) -> None:
+            self.dismiss(None)
+
+    class Dashboard(App):
+        CSS = """
+        Screen { layers: base; }
+        #hdr { height: auto; }
+        #tbl { height: 1fr; }
+        #workers-tbl { height: 1fr; display: none; }
+        #status { height: auto; padding: 1 0 0 1; color: $text-muted; }
+        ModalScreen { align: center middle; }
+        #dialog {
+            width: 80%; max-width: 110; height: auto; padding: 1 2;
+            border: round $accent; background: $surface;
+        }
+        #dialog OptionList { height: auto; max-height: 18; border: none; }
+        #dialog Input { margin: 1 0; }
+        .title { text-style: bold; }
+        .hint { color: $text-muted; padding-top: 1; }
+        """
+        BINDINGS = [
+            Binding("up", "cursor_up", "move", show=False),
+            Binding("down", "cursor_down", "move", show=False),
+            Binding("k", "cursor_up", "up", show=False),
+            Binding("j", "cursor_down", "down", show=False),
+            Binding("right", "expand", "expand"),
+            Binding("left", "collapse", "collapse", show=False),
+            Binding("enter", "run_selected", "run one"),
+            Binding("l", "loop_auto", "loop"),
+            Binding("L", "loop_selected", "loop sel", show=False),
+            Binding("m", "cycle_model", "model"),
+            Binding("s", "toggle_sandbox", "sandbox"),
+            Binding("o", "set_only", "only"),
+            Binding("x", "set_skip", "skip"),
+            Binding("r", "refresh", "refresh"),
+            Binding("c", "copy_cmd", "copy"),
+            Binding("w", "toggle_view", "work/workers"),
+            Binding("space", "toggle_worker", "enable", show=False),
+            Binding("ctrl+r", "restart_worker", "restart", show=False),
+            Binding("q", "quit", "quit"),
+        ] + [Binding(k, f"run_kind('{k}')", f"#{k}", show=False) for k in KIND_KEYS]
+
+        TITLE = "procyon"
+
+        def __init__(self):
+            super().__init__()
+            self.cfg = cfg
+            self.model_dial = prefs["model"] if prefs.get("model") in MODELS else "auto"
+            # Migrate the pre-flip pref. Older dashboards persisted `host` (host=false was the old bubble
+            # default); when the new `bubble` key is absent, honour it as bubble = not host so an upgrade
+            # never silently un-sandboxes a user who was reviewing untrusted PRs in bubble. The stale `host`
+            # key is dropped the next time _save_prefs writes (it only emits `bubble`).
+            if "bubble" in prefs:
+                self.bubble = bool(prefs.get("bubble"))
+            elif "host" in prefs:
+                self.bubble = not bool(prefs.get("host"))
+            else:
+                self.bubble = False
+            self.sel = 0
+            self.expanded = set()
+            self.areas = None
+            self.sv = None
+            self.quota = None
+            self.err = None
+            self.loading = True
+            self._sel_init = False
+            self._hdr_row = {}
+            self._load_seq = 0  # guards against a slow refresh landing after a newer one
+            self._saved_only = prefs.get("analysis_only") if isinstance(prefs.get("analysis_only"), str) else None
+            self._only_set_by_user = False  # only an area chosen via [o] is persisted (not an env override)
+            self._saved_skip = prefs.get("analysis_skip") if isinstance(prefs.get("analysis_skip"), str) else None
+            self._skip_set_by_user = False  # only a skip set via [x] is persisted (not an env override)
+            self.followup = None  # ("exec", cmd) read by cmd_tui once the alt-screen is gone
+            self.view = "work"
+            self.workers_config = default_workers_config()
+            self.worker_rows = []
+            self.worker_sel = 0
+            self.worker_selected_id = None
+            self.worker_error = None
+            self.worker_manager_online = False
+            self._worker_load_seq = 0
+            self.update_info = None  # an update_check.UpdateInfo once the background check finds one
+
+        def compose(self) -> ComposeResult:
+            yield Static(id="hdr")
+            yield WorkGrid(id="tbl", cursor_type="row")
+            yield WorkGrid(id="workers-tbl", cursor_type="row")
+            yield Static(id="status")
+            yield Footer()
+
+        def on_mount(self) -> None:
+            t = self.query_one("#tbl", DataTable)
+            t.add_columns("#", "KIND", "READY", "SAMPLE / NOTE")
+            workers = self.query_one("#workers-tbl", DataTable)
+            workers.add_columns("WORKER", "DESIRED", "ACTUAL", "WORK", "AGENT", "ACTIVITY", "RESTARTS")
+            self._render()
+            self._refresh()  # first survey fetch (background thread)
+            self.set_interval(90, self._refresh)  # keep it live without per-keypress refetches
+            self._refresh_workers()
+            self.set_interval(2, self._refresh_workers)
+            self._check_update()  # once per session; the answer itself is cached for a day
+
+        # ---- PyPI update check: a background thread, so a slow or absent network never delays the UI --
+        @work(thread=True, exclusive=True, group="update")
+        def _check_update(self) -> None:
+            from .update_check import update_available
+
+            try:
+                info = update_available(update_cache_path())
+            except Exception:  # a hint must never tear the dashboard down
+                info = None
+            if info is not None:
+                self.call_from_thread(self._update_found, info)
+
+        def _update_found(self, info) -> None:
+            self.update_info = info
+            self.notify(info.message(), title="update available", severity="warning", timeout=15)
+            self._render()
+
+        def _update_text(self) -> Text | None:
+            if self.update_info is None:
+                return None
+            return Text("\nupdate: " + self.update_info.message(), style="yellow")
+
+        # ---- survey load: a background thread, because gh shells out (this was the old lag) ----------
+        def _refresh(self) -> None:
+            self._load_seq += 1  # stamp on the main thread, then hand the token to the worker
+            self._load(self._load_seq)
+
+        @work(thread=True, exclusive=True, group="survey")
+        def _load(self, seq: int) -> None:
+            try:
+                sv, q, areas = load()
+                self.call_from_thread(self._loaded, seq, sv, q, areas, None)
+            except Exception as e:  # a fetch error must never tear the UI down
+                self.call_from_thread(self._loaded, seq, None, None, None, repr(e))
+
+        def _loaded(self, seq, sv, q, areas, err) -> None:
+            if seq != self._load_seq:  # a newer refresh superseded this one — ignore the stale result
+                return
+            self.loading = False
+            self.err = err
+            if sv is not None:
+                self.sv = sv
+            if q is not None:
+                self.quota = q
+            if areas:
+                self.areas = areas
+            if self.sv is not None and not self._sel_init:  # default the cursor to what auto would run
+                nxt = self.sv.next_auto_stage
+                self.sel = ALLOWED_TASKS.index(nxt) if nxt in ALLOWED_TASKS else 0
+                self._sel_init = True
+            self._render()
+
+        # ---- rendering: pure local state, so cursor moves never touch the network -------------------
+        def _render(self) -> None:
+            if self.view == "workers":
+                self._render_worker_header()
+                self._render_worker_table()
+                self._render_worker_status()
+                return
+            self._render_header()
+            self._render_table()
+            self._render_status()
+
+        def _render_header(self) -> None:
+            sv = self.sv
+            if sv is None:
+                msg = (
+                    Text("loading…") if self.loading else Text("GitHub fetch failed — " + (self.err or ""), style="red")
+                )
+                self.query_one("#hdr", Static).update(Panel(msg, title="procyon"))
+                return
+            head = Text()
+            head.append(PROCYON, style="bold")
+            head.append(f"   worker: {sv.worker_id}   open: {sv.status_label_line()}")
+            if self.quota is not None:
+                head.append("\nquota: ")
+                head.append_text(Text.from_markup(quota_line(self.quota)))
+            if sv.github_failed:
+                head.append("\nGitHub fetch failed — survey unavailable", style="red")
+            if (note := self._update_text()) is not None:
+                head.append_text(note)
+            self.query_one("#hdr", Static).update(Panel(head, title="procyon"))
+
+        def _render_table(self) -> None:
+            t = self.query_one("#tbl", DataTable)
+            t.clear()
+            self._hdr_row = {}
+            sv = self.sv
+            if sv is None or sv.github_failed:
+                return
+            titles = {p.number: p.title for p in sv.open_prs}
+            sel_name = ALLOWED_TASKS[self.sel]
+            for name in ALLOWED_TASKS:
+                num = KIND_BY_NAME[name]
+                is_sel = name == sel_name
+                marker = "▸ " if is_sel else "  "
+
+                def cell(s, sel=is_sel):
+                    return Text(s, style="reverse bold" if sel else "")
+
+                ready, note = _analysis_note(sv) if name == "analysis" else _kind_note(sv, name)
+                self._hdr_row[name] = t.row_count
+                t.add_row(cell(num), cell(marker + name), cell(ready), cell(note))
+                if name in self.expanded:
+                    for label, tag in _expansion_rows(sv, name, titles, self.areas):
+                        t.add_row(Text(""), Text(label, style="dim"), Text(""), Text(tag, style="dim"))
+            row = self._hdr_row.get(sel_name, 0)
+            if t.row_count:
+                t.move_cursor(row=row, animate=False)  # scroll the selected kind into view (no focus needed)
+
+        def _render_status(self) -> None:
+            sandbox = "bubble" if self.bubble else "host"
+            nxt = self.sv.next_auto_stage if self.sv else None
+            nxt_s = nxt.upper() if nxt else "NOTHING (no eligible work)"
+            s = Text()
+            s.append("model=", style="bold")
+            s.append(self.model_dial)
+            s.append("   sandbox=", style="bold")
+            s.append(sandbox)
+            s.append("   analysis only=", style="bold")
+            s.append(_only_label(self.sv))
+            s.append("   skip=", style="bold")
+            s.append(_skip_label(self.sv))
+            s.append("\nnext auto round would: ", style="bold")
+            s.append(nxt_s, style="bold")
+            self.query_one("#status", Static).update(s)
+
+        def _refresh_workers(self) -> None:
+            self._worker_load_seq += 1
+            selected = None
+            if self.worker_rows:
+                selected = self.worker_rows[self.worker_sel]["id"]
+            self._load_workers(self._worker_load_seq, selected)
+
+        @work(thread=True, exclusive=True, group="workers")
+        def _load_workers(self, seq: int, selected: str | None) -> None:
+            try:
+                specs = load_worker_specs(self.workers_config)
+                rows = worker_snapshots(specs)
+                online = bool(manager_request("ping"))
+                self.call_from_thread(self._workers_loaded, seq, selected, rows, online, None)
+            except Exception as exc:  # local I/O failures must never tear down the dashboard
+                self.call_from_thread(self._workers_loaded, seq, selected, [], False, str(exc))
+
+        def _workers_loaded(self, seq, selected, rows, online, error) -> None:
+            if seq != self._worker_load_seq:
+                return
+            self.worker_rows = rows
+            self.worker_error = error
+            self.worker_manager_online = online
+            if rows:
+                ids = [row["id"] for row in rows]
+                if selected in ids:
+                    self.worker_sel = ids.index(selected)
+                else:
+                    self.worker_sel %= len(rows)
+                self.worker_selected_id = rows[self.worker_sel]["id"]
+            else:
+                self.worker_sel = 0
+                self.worker_selected_id = None
+            if self.view == "workers":
+                self._render()
+
+        def _render_worker_header(self) -> None:
+            head = Text()
+            head.append(PROCYON, style="bold")
+            head.append("   persistent workers")
+            head.append(
+                f"\nmanager: {'running' if self.worker_manager_online else 'offline'}   config: {self.workers_config}"
+            )
+            if (note := self._update_text()) is not None:
+                head.append_text(note)
+            pending = [row["id"] for row in self.worker_rows if row.get("restart_pending")]
+            if pending:
+                head.append(
+                    f"\nrunning older code than installed: {', '.join(pending)} (restart after round to pick it up)",
+                    style="yellow",
+                )
+            self.query_one("#hdr", Static).update(Panel(head, title="procyon — workers"))
+
+        def _render_worker_table(self) -> None:
+            table = self.query_one("#workers-tbl", DataTable)
+            table.clear()
+            for index, item in enumerate(self.worker_rows):
+                selected = index == self.worker_sel
+
+                def cell(value, sel=selected):
+                    return Text(str(value), style="reverse bold" if sel else "")
+
+                work_name = item.get("phase") or ",".join(item.get("only") or []) or "auto"
+                target = item.get("target")
+                if target:
+                    work_name = f"{work_name} {target}"
+                table.add_row(
+                    cell(("▸ " if selected else "  ") + item["id"]),
+                    cell(item["desired"]),
+                    cell(item["actual"]),
+                    cell(work_name),
+                    cell(item.get("agent") or "auto"),
+                    cell(_format_age(item.get("activity_at"))),
+                    cell(item.get("restart_count", 0)),
+                )
+            if table.row_count:
+                table.move_cursor(row=self.worker_sel, animate=False)
+
+        def _render_worker_status(self) -> None:
+            status = Text()
+            if self.worker_error:
+                status.append(self.worker_error, style="red")
+                status.append("\n[l/L] creates the first persistent worker from the Work view")
+            elif not self.worker_rows:
+                status.append("No configured workers. Press [w] for Work, choose the dials, then [l] or [L].")
+            else:
+                item = self.worker_rows[self.worker_sel]
+                status.append("[space] enable/disable   [ctrl+r] restart   [enter] follow log", style="bold")
+                if item.get("detail"):
+                    status.append(f"\n{item['detail']}")
+                # A worker carrying extra environment is running a different experiment from its
+                # peers; without this the dashboard shows it as identical to them. Names only, as in
+                # the CLI status — the values live in workers.toml.
+                configured = (item.get("spec") or {}).get("env") or {}
+                if configured:
+                    status.append(f"\nenv: {', '.join(sorted(configured))}")
+                if item.get("log_file"):
+                    status.append(f"   log: {item['log_file']}")
+            self.query_one("#status", Static).update(status)
+
+        # ---- cursor + expansion (instant, local) ----------------------------------------------------
+        def action_cursor_up(self) -> None:
+            if self.view == "workers":
+                if self.worker_rows:
+                    self.worker_sel = (self.worker_sel - 1) % len(self.worker_rows)
+                    self.worker_selected_id = self.worker_rows[self.worker_sel]["id"]
+                    self._render()
+                return
+            self._sel_init = True  # a deliberate move; don't let the first survey snap it back
+            self.sel = (self.sel - 1) % len(ALLOWED_TASKS)
+            self._render_table()
+
+        def action_cursor_down(self) -> None:
+            if self.view == "workers":
+                if self.worker_rows:
+                    self.worker_sel = (self.worker_sel + 1) % len(self.worker_rows)
+                    self.worker_selected_id = self.worker_rows[self.worker_sel]["id"]
+                    self._render()
+                return
+            self._sel_init = True
+            self.sel = (self.sel + 1) % len(ALLOWED_TASKS)
+            self._render_table()
+
+        def action_expand(self) -> None:
+            if self.view == "workers":
+                return
+            name = ALLOWED_TASKS[self.sel]
+            if name == "analysis" and not self.areas:
+                self._refresh()  # the area list arrives with the next survey
+            self.expanded.add(name)
+            self._render_table()
+
+        def action_collapse(self) -> None:
+            if self.view == "workers":
+                return
+            self.expanded.discard(ALLOWED_TASKS[self.sel])
+            self._render_table()
+
+        # ---- dials ----------------------------------------------------------------------------------
+        def action_cycle_model(self) -> None:
+            if self.view == "workers":
+                return
+            self.model_dial = MODELS[(MODELS.index(self.model_dial) + 1) % len(MODELS)]
+            self._render_status()
+            self._save_prefs()
+
+        def action_toggle_sandbox(self) -> None:
+            if self.view == "workers":
+                return
+            self.bubble = not self.bubble
+            self._render_status()
+            self._save_prefs()
+
+        def _save_prefs(self) -> None:
+            # Persist the analysis dials only when the operator set them via [o]/[x]; a transient
+            # PROCYON_ANALYSIS_ONLY/SKIP override must not become sticky across future runs. Otherwise
+            # leave the saved values as-is.
+            data = {"model": self.model_dial, "bubble": self.bubble}
+            if self._only_set_by_user:
+                self._saved_only = analysis_only()
+            if self._saved_only is not None:
+                data["analysis_only"] = self._saved_only
+            if self._skip_set_by_user:
+                self._saved_skip = ",".join(analysis_skip())
+            if self._saved_skip is not None:
+                data["analysis_skip"] = self._saved_skip
+            save_dashboard_prefs(self.cfg, data)
+
+        def action_refresh(self) -> None:
+            if self.view == "workers":
+                self.notify("refreshing workers…", timeout=2)
+                self._refresh_workers()
+                return
+            self.notify("refreshing…", timeout=2)
+            self._refresh()
+
+        def action_toggle_view(self) -> None:
+            self.view = "workers" if self.view == "work" else "work"
+            self.query_one("#tbl", DataTable).display = self.view == "work"
+            self.query_one("#workers-tbl", DataTable).display = self.view == "workers"
+            if self.view == "workers":
+                self._refresh_workers()
+            self._render()
+
+        def action_toggle_worker(self) -> None:
+            if self.view != "workers" or not self.worker_rows:
+                return
+            item = self.worker_rows[self.worker_sel]
+            try:
+                set_worker_enabled(self.workers_config, item["id"], not item["enabled"])
+                self.notify(f"{item['id']}: {'disabled' if item['enabled'] else 'enabled'}", timeout=3)
+                self._refresh_workers()
+            except WorkersError as exc:
+                self.notify(str(exc), title="worker configuration error", severity="error", timeout=8)
+
+        def action_restart_worker(self) -> None:
+            if self.view != "workers" or not self.worker_rows:
+                return
+            item = self.worker_rows[self.worker_sel]
+            try:
+                restart_worker(self.workers_config, item["id"])
+                self.notify(f"restarting {item['id']}", timeout=3)
+            except WorkersError as exc:
+                self.notify(str(exc), title="worker restart error", severity="error", timeout=8)
+
+        def _apply_only(self, value: str) -> None:
+            os.environ["PROCYON_ANALYSIS_ONLY"] = value
+            self._only_set_by_user = True
+            if self.sv is not None:  # keep the analysis row in step with the status bar immediately
+                self.sv.analysis_only = analysis_only() or "any"
+                self.sv.rescope_analysis()
+            self._save_prefs()
+            self._render()
+
+        def action_set_only(self) -> None:
+            if self.view == "workers":
+                return
+            cur = analysis_only() or ""  # None (auto) → "" so the picker/prompt starts at all-areas
+            if self.areas:
+                opts = ["(all areas)"] + self.areas
+
+                def done(pick):
+                    if pick is not None:
+                        self._apply_only("" if pick == "(all areas)" else pick)
+
+                self.push_screen(OnlyPicker(opts, cur if cur else "(all areas)"), done)
+            else:
+
+                def done(val):
+                    if val is not None:
+                        self._apply_only(val.strip())
+
+                self.push_screen(TextPrompt("analysis only — single area (blank = all areas)", cur), done)
+
+        def _apply_skip(self, value: str) -> None:
+            # Normalize through the same parse analysis_skip() uses, so the env carries a canonical list.
+            areas = sorted({tok for tok in (t.strip() for t in value.split(",")) if tok})
+            os.environ["PROCYON_ANALYSIS_SKIP"] = ",".join(areas)
+            self._skip_set_by_user = True
+            if self.sv is not None:  # keep the analysis row in step with the status bar immediately
+                self.sv.analysis_skip = analysis_skip()
+                self.sv.rescope_analysis()
+            self._save_prefs()
+            self._render()
+
+        def action_set_skip(self) -> None:
+            if self.view == "workers":
+                return
+            cur = ",".join(analysis_skip())
+
+            def done(val):
+                if val is not None:
+                    self._apply_skip(val)
+
+            self.push_screen(TextPrompt("analysis skip — comma-separated areas (blank = none)", cur), done)
+
+        # ---- launch ---------------------------------------------------------------------------------
+        def action_copy_cmd(self) -> None:
+            if self.view == "workers":
+                return
+            skip = os.environ.get("PROCYON_ANALYSIS_SKIP")
+            one = " ".join(_shq(a) for a in launch_cmd(None, self.model_dial, self.bubble, False, analysis_only(), skip))
+            loop = " ".join(_shq(a) for a in launch_cmd(None, self.model_dial, self.bubble, True, analysis_only(), skip))
+            copied = True
+            try:
+                self.copy_to_clipboard(one)
+            except Exception:
+                copied = False
+            self.push_screen(CommandScreen(one, loop, copied))
+
+        def _launch(self, *, loop: bool, only_selected: bool) -> None:
+            only = ALLOWED_TASKS[self.sel] if only_selected else None
+            skip = os.environ.get("PROCYON_ANALYSIS_SKIP")
+            cmd = launch_cmd(only, self.model_dial, self.bubble, loop, analysis_only(), skip)
+            if loop:
+                try:
+                    spec = add_dashboard_worker(
+                        self.workers_config,
+                        only=only,
+                        agent=self.model_dial,
+                        bubble=self.bubble,
+                        analysis_only=analysis_only(),
+                        analysis_skip=skip,
+                    )
+                    self.notify(
+                        f"saved {spec.id} in {self.workers_config}\nmanager will keep it running",
+                        title="persistent worker added",
+                        timeout=10,
+                    )
+                    self._refresh_workers()
+                except WorkersError as exc:
+                    self.notify(str(exc), title="worker configuration error", severity="error", timeout=10)
+            else:  # foreground: hand the tty over by replacing this process
+                self.followup = ("exec", cmd)
+                self.exit()
+
+        def action_run_selected(self) -> None:
+            if self.view == "workers":
+                if self.worker_rows and self.worker_rows[self.worker_sel].get("log_file"):
+                    wid = self.worker_rows[self.worker_sel]["id"]
+                    self.followup = (
+                        "exec",
+                        entry_cmd() + ["workers", "--config", str(self.workers_config), "logs", wid, "--follow"],
+                    )
+                    self.exit()
+                return
+            self._launch(loop=False, only_selected=True)
+
+        def action_run_kind(self, key: str) -> None:
+            self.view = "work"
+            self.sel = ALLOWED_TASKS.index(KIND_KEYS[key])
+            self._launch(loop=False, only_selected=True)
+
+        def action_loop_auto(self) -> None:
+            self._launch(loop=True, only_selected=False)
+
+        def action_loop_selected(self) -> None:
+            self._launch(loop=True, only_selected=True)
+
+    return Dashboard()
+
+
+def cmd_tui(args) -> int:
+    """Default view: available work plus persistent desired/actual worker monitoring. Over a pipe or
+    without a TTY it prints a survey snapshot. A one-round action exits and owns the tty; a loop action
+    adds a durable worker definition for the portable manager to reconcile."""
+    from rich.console import Console
+
+    console = Console()
+    cfg = Config.resolve(None)
+
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        gh = GitHub()
+        sv = survey(cfg, gh, ReviewState(cfg, gh), Counters(cfg), deep=True)
+        _, q = Quota(cfg).choose(None)
+        render_survey(sv, console, q)
+        console.print("[dim](not a TTY — snapshot only; use `procyon status [--json]` in scripts)[/]")
+        return 0
+
+    app = _dashboard_app(cfg)
+    app.run()
+    if app.followup and app.followup[0] == "exec":
+        cmd = app.followup[1]
+        console.print(f"\n  running: {' '.join(_shq(a) for a in cmd)}\n")
+        os.execvp(cmd[0], cmd)  # replace this process; the round owns the tty
+    return 0

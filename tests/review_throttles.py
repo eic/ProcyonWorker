@@ -24,7 +24,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-import epsiloneridani_worker as tc
+import procyon_worker as tc
 
 NOW = 1_760_000_000.0
 fails = 0
@@ -56,7 +56,7 @@ def survey_with(prs, *, minutes_ago):
                 head_oid=f"head{n}",
                 head_ref=f"r{n}",
                 head_owner="eic",
-                head_repo="EpsilonEridani",
+                head_repo="Procyon",
                 is_draft=False,
                 mergeable="MERGEABLE",
                 author="kim-em",
@@ -190,7 +190,7 @@ check(
 )
 
 # The docs must not mention them: an undocumented flag is one we can retire without a deprecation.
-names = ("review-min-queue", "review-min-age", "EPSILONERIDANI_REVIEW_MIN")
+names = ("review-min-queue", "review-min-age", "PROCYON_REVIEW_MIN")
 docs = [REPO / "README.md", *sorted((REPO / "docs").glob("*.md")), REPO / "workers.toml.example"]
 mentioned = sorted(p.name for p in docs if p.exists() and any(n in p.read_text() for n in names))
 check("no user-facing doc mentions them", mentioned, [])

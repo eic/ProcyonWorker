@@ -8,7 +8,7 @@ gone by 07:21. Pinned here:
 
   1. reset_stagger_s is fixed per worker id, inside [0, spread), and 0 when the spread is 0.
   2. The five ids that shared that account land at least a minute apart over the default spread
-     (a hash of the id put three of them within 40 s), and $EPSILONERIDANI_RESET_OFFSET_S overrides
+     (a hash of the id put three of them within 40 s), and $PROCYON_RESET_OFFSET_S overrides
      the computed offset; a malformed value is ignored.
   3. quota_nap adds the offset only when sleeping toward a named moment: a Retry-After is honoured as
      asked, an hourly recheck still caps a long wait, and with nothing named it polls as before.
@@ -22,7 +22,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-import epsiloneridani_worker as tc  # noqa: E402
+import procyon_worker as tc  # noqa: E402
 
 loop = tc.loop
 Provider = tc.quota.Provider
@@ -40,7 +40,7 @@ def held(next_eligible=None, retry_after=None):
 
 
 def main():
-    os.environ.pop("EPSILONERIDANI_RESET_OFFSET_S", None)
+    os.environ.pop("PROCYON_RESET_OFFSET_S", None)
     spread = loop.RESET_STAGGER_S
 
     print("1) the offset")
@@ -55,14 +55,14 @@ def main():
     gaps = [b - a for a, b in zip(shared, shared[1:], strict=False)]
     check("at least a minute apart", min(gaps) >= 60, shared)
     check("spread over most of the window", shared[-1] - shared[0] >= spread / 2, shared)
-    os.environ["EPSILONERIDANI_RESET_OFFSET_S"] = "123"
+    os.environ["PROCYON_RESET_OFFSET_S"] = "123"
     check("an explicit offset wins", loop.reset_stagger_s("worker05") == 123)
-    os.environ["EPSILONERIDANI_RESET_OFFSET_S"] = "soon"
+    os.environ["PROCYON_RESET_OFFSET_S"] = "soon"
     check(
         "a malformed one is ignored, falling back to the computed offset",
         loop.reset_stagger_s("worker05") == int(((5 * loop._GOLDEN) % 1.0) * spread),
     )
-    os.environ.pop("EPSILONERIDANI_RESET_OFFSET_S", None)
+    os.environ.pop("PROCYON_RESET_OFFSET_S", None)
 
     print("3) quota_nap")
     now = 1_000_000.0

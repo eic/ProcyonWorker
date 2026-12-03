@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""$EPSILONERIDANI_LAKE_ROOT puts each worker's `.lake` on a disk of the operator's choosing.
+"""$PROCYON_LAKE_ROOT puts each worker's `.lake` on a disk of the operator's choosing.
 
 A `.lake` is hundreds of thousands of files. On a cluster whose shared filesystem has a per-user
 file-count quota, a new worker's first clone built its `.lake` there (90k files in 15 minutes) and
@@ -8,7 +8,7 @@ a fixed list of worker ids at service start, which no worker added later got. Th
 
   1. Unset, nothing changes: a real `.lake` stays where it is.
   2. Set, a checkout with no `.lake` gets a link to <root>/<worker id>/dot-lake, `/.lake` is added to
-     .git/info/exclude (EpsilonEridani ignores `/.lake/`, which matches no symlink), and a second call
+     .git/info/exclude (Procyon ignores `/.lake/`, which matches no symlink), and a second call
      is a no-op.
   3. A real `.lake` is moved into an empty target, contents kept, and replaced by the link.
   4. A real `.lake` with a non-empty target is left alone and the round refuses to build.
@@ -30,7 +30,7 @@ from types import SimpleNamespace
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-import epsiloneridani_worker as tc  # noqa: E402
+import procyon_worker as tc  # noqa: E402
 
 agents = tc.agents
 ENV = agents.LAKE_ROOT_ENV
@@ -48,7 +48,7 @@ def git(cwd, *args):
 
 
 def make_checkout(root: Path) -> Path:
-    co = root / "checkouts" / "w1" / "EpsilonEridani"
+    co = root / "checkouts" / "w1" / "Procyon"
     co.mkdir(parents=True)
     git(co, "init", "-q", "-b", "main")
     (co / ".gitignore").write_text("/.lake/\n")
@@ -61,7 +61,7 @@ def excluded(co: Path) -> bool:
 
 
 def main() -> int:
-    tmp = Path(tempfile.mkdtemp(prefix="epsiloneridani-lake-root-"))
+    tmp = Path(tempfile.mkdtemp(prefix="procyon-lake-root-"))
     root = tmp / "scratch"
 
     print("1) unset changes nothing")
@@ -176,7 +176,7 @@ def main() -> int:
     git(seed, "init", "-q", "-b", "main")
     git(seed, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "base")
     subprocess.run(["git", "clone", "-q", "--bare", str(seed), str(origin)], check=True)
-    co = tmp / "f" / "checkouts" / "w6" / "EpsilonEridani"
+    co = tmp / "f" / "checkouts" / "w6" / "Procyon"
     subprocess.run(["git", "clone", "-q", str(origin), str(co)], check=True)
     (co / "stray.txt").write_text("leftover")
     cfg = SimpleNamespace(wid="w6", checkout=co)

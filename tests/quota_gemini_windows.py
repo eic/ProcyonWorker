@@ -28,7 +28,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-import epsiloneridani_worker as tc
+import procyon_worker as tc
 
 fails = 0
 
@@ -43,7 +43,7 @@ def check(name, got, want):
 q = tc.Quota.__new__(tc.Quota)
 
 # Pin identity curve for clear arithmetic: budget == elapsed%
-os.environ["EPSILONERIDANI_PACE"] = "0:0,100:100"
+os.environ["PROCYON_PACE"] = "0:0,100:100"
 
 NOW = 1700000000.0
 
@@ -149,13 +149,13 @@ check("exhausted: reason format", why, "session exhausted")
 # -----------------------------------------------------------------------------
 # 4. Custom pace curve
 # -----------------------------------------------------------------------------
-os.environ["EPSILONERIDANI_PACE"] = "0:50,100:100"
+os.environ["PROCYON_PACE"] = "0:50,100:100"
 # At 20% elapsed, budget is 50 + 0.2 * 50 = 60%.
 # remainingFraction = 0.7 -> used = 30% < 60% budget -> under-pace!
 prov_custom = q._gemini_from_payload(gemini_payload(0.7), now=NOW)
 check("custom pace: used 30% < budget 60% is available", prov_custom.available, True)
 check("custom pace: status under-pace", prov_custom.windows[0].status, "under-pace")
-os.environ["EPSILONERIDANI_PACE"] = "0:0,100:100"
+os.environ["PROCYON_PACE"] = "0:0,100:100"
 
 # -----------------------------------------------------------------------------
 # 5. Fail-closed on malformed payloads

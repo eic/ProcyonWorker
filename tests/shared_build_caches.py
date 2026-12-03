@@ -26,8 +26,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 sys.path.insert(0, str(REPO))
-import epsiloneridani_worker as tc
-from epsiloneridani_worker import build_caches
+import procyon_worker as tc
+from procyon_worker import build_caches
 
 fails = 0
 
@@ -46,8 +46,8 @@ def clear(env):
     for var in (
         *CACHE_VARS,
         *ARTIFACT_VARS,
-        "EPSILONERIDANI_DATA_HOME",
-        "EPSILONERIDANI_MATHLIB_POOL",
+        "PROCYON_DATA_HOME",
+        "PROCYON_MATHLIB_POOL",
         "XDG_CACHE_HOME",
     ):
         env.pop(var, None)
@@ -60,17 +60,17 @@ def main():
         for k in (
             *CACHE_VARS,
             *ARTIFACT_VARS,
-            "EPSILONERIDANI_DATA_HOME",
-            "EPSILONERIDANI_MATHLIB_POOL",
+            "PROCYON_DATA_HOME",
+            "PROCYON_MATHLIB_POOL",
             "XDG_CACHE_HOME",
-            "EPSILONERIDANI_WORKER_ID",
+            "PROCYON_WORKER_ID",
             "CLAIM_GITDIR_BASE",
             "HOME",
         )
     }
     orig_host_home, orig_platform = tc.agents._host_home, tc.agents.sys.platform
     tc.agents._host_home = lambda: LOGIN_HOME
-    data_home = Path("/srv/epsiloneridani/state/worker1/home")
+    data_home = Path("/srv/procyon/state/worker1/home")
     try:
         # --- default Lake artifact policy ---------------------------------------------------------
         clear(env)
@@ -113,14 +113,14 @@ def main():
         )
         check(
             "an explicit pool override wins",
-            build_caches.mathlib_pool(LOGIN_HOME, {"EPSILONERIDANI_MATHLIB_POOL": "/p"}) == Path("/p"),
+            build_caches.mathlib_pool(LOGIN_HOME, {"PROCYON_MATHLIB_POOL": "/p"}) == Path("/p"),
         )
 
         # --- the already-isolated path, which is what a round child runs ---------------------------
         clear(env)
         tc.agents.sys.platform = "linux"
         home = tc.agents._worker_iso_home("worker1")
-        env["EPSILONERIDANI_DATA_HOME"] = str(home)
+        env["PROCYON_DATA_HOME"] = str(home)
         env["HOME"] = str(home)
         check("already-isolated path returns the same home", tc.agents.isolate_home("worker1") == home)
         check("already-isolated path pools the toolchains", env.get("ELAN_HOME") == str(LOGIN_HOME / ".elan"))

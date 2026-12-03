@@ -30,7 +30,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import epsiloneridani_worker as tc  # noqa: E402
+import procyon_worker as tc  # noqa: E402
 
 quota = tc.quota
 fails = 0
@@ -45,12 +45,12 @@ def check(name, got, expect):
         fails += 1
 
 
-root = Path(tempfile.mkdtemp(prefix="epsiloneridani-shared-account-"))
-saved_env = {k: os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "EPSILONERIDANI_CLAUDE_ACCOUNTS_DIR")}
+root = Path(tempfile.mkdtemp(prefix="procyon-shared-account-"))
+saved_env = {k: os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "PROCYON_CLAUDE_ACCOUNTS_DIR")}
 saved_http = quota._http_get_json
 try:
     os.environ.pop("CLAUDE_CONFIG_DIR", None)
-    os.environ["EPSILONERIDANI_CLAUDE_ACCOUNTS_DIR"] = str(root / "accounts")
+    os.environ["PROCYON_CLAUDE_ACCOUNTS_DIR"] = str(root / "accounts")
 
     def login(name: str, account: str | None) -> Path:
         """A login directory as `workers login` leaves it (claude_config_dir)."""
@@ -64,7 +64,7 @@ try:
         """A worker as isolate_home leaves it: its own home and cache, a marker naming its login."""
         home = root / "homes" / name
         (home / ".claude").mkdir(parents=True)
-        (home / ".claude" / ".epsiloneridani-creds-source").write_text(str(src))
+        (home / ".claude" / ".procyon-creds-source").write_text(str(src))
         return quota.Quota(SimpleNamespace(home=home, quota_cache=home / "cache"))
 
     payload = {
@@ -134,13 +134,13 @@ try:
     op = quota.Quota(SimpleNamespace(home=default_home, quota_cache=default_home / "cache"))
     check("the default ~/.claude finds ~/.claude.json", op._claude_shared_dir() == w01._claude_shared_dir(), True)
 
-    os.environ["EPSILONERIDANI_CLAUDE_ACCOUNTS_DIR"] = " ~/quota-accounts "
+    os.environ["PROCYON_CLAUDE_ACCOUNTS_DIR"] = " ~/quota-accounts "
     check("a ~ in the override is expanded", quota.claude_accounts_root(), Path.home() / "quota-accounts")
-    os.environ["EPSILONERIDANI_CLAUDE_ACCOUNTS_DIR"] = "  "
+    os.environ["PROCYON_CLAUDE_ACCOUNTS_DIR"] = "  "
     check(
         "a blank override falls back to the default", quota.claude_accounts_root().name, quota.CLAUDE_ACCOUNTS_DIRNAME
     )
-    os.environ["EPSILONERIDANI_CLAUDE_ACCOUNTS_DIR"] = str(root / "accounts")
+    os.environ["PROCYON_CLAUDE_ACCOUNTS_DIR"] = str(root / "accounts")
 
     print("5) an entry from before accounts were recorded")
     shared = w01._shared_usage_paths()[0]

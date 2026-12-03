@@ -3,7 +3,7 @@
 
 Claude Code and gh both keep their credentials in the login Keychain, which `security` resolves through
 $HOME. Repointing $HOME therefore made both unreachable: the pacer found no Claude creds and parked
-every non-default worker in a 300s sleep for ever (kim-em/EpsilonEridaniWorker#135, Jeremy Kahn), and gh lost
+every non-default worker in a 300s sleep for ever (kim-em/ProcyonWorker#135, Jeremy Kahn), and gh lost
 its token (Bryan's report). It isolated nothing in exchange, because the Keychain is one per-login-user
 store. So on macOS the isolation is $CLAUDE_CONFIG_DIR + $CODEX_HOME and $HOME is left alone; off macOS
 $HOME still moves and the same two variables ride along.
@@ -20,7 +20,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-import epsiloneridani_worker as tc
+import procyon_worker as tc
 
 agents = tc.agents
 codex_dir = tc.quota.codex_dir
@@ -31,11 +31,11 @@ ISOLATION_VARS = (
     "HOME",
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
-    "EPSILONERIDANI_KIRO_HOME",
-    "EPSILONERIDANI_KIRO_DATA_DIR",
-    "EPSILONERIDANI_KIRO_PROCESS_HOME",
-    "EPSILONERIDANI_KIRO_XDG_DATA_HOME",
-    "EPSILONERIDANI_DATA_HOME",
+    "PROCYON_KIRO_HOME",
+    "PROCYON_KIRO_DATA_DIR",
+    "PROCYON_KIRO_PROCESS_HOME",
+    "PROCYON_KIRO_XDG_DATA_HOME",
+    "PROCYON_DATA_HOME",
     "GH_CONFIG_DIR",
     "GIT_CONFIG_GLOBAL",
 )
@@ -100,18 +100,18 @@ with tempfile.TemporaryDirectory() as root:
     check("macOS leaves $HOME at the operator's", env["HOME"], str(real))
     check("macOS isolates CLAUDE_CONFIG_DIR", env["CLAUDE_CONFIG_DIR"], str(iso / ".claude"))
     check("macOS isolates CODEX_HOME", env["CODEX_HOME"], str(iso / ".codex"))
-    check("macOS isolates KIRO_HOME", env["EPSILONERIDANI_KIRO_HOME"], str(iso / ".kiro"))
+    check("macOS isolates KIRO_HOME", env["PROCYON_KIRO_HOME"], str(iso / ".kiro"))
     check(
         "macOS isolates Kiro native data",
-        env["EPSILONERIDANI_KIRO_DATA_DIR"],
+        env["PROCYON_KIRO_DATA_DIR"],
         str(iso / "Library" / "Application Support" / "kiro-cli"),
     )
-    check("macOS redirects HOME only for Kiro", env["EPSILONERIDANI_KIRO_PROCESS_HOME"], str(iso))
-    check("data root is exported", env["EPSILONERIDANI_DATA_HOME"], str(iso))
+    check("macOS redirects HOME only for Kiro", env["PROCYON_KIRO_PROCESS_HOME"], str(iso))
+    check("data root is exported", env["PROCYON_DATA_HOME"], str(iso))
     check("codex credential is copied in", (iso / ".codex" / "auth.json").exists(), True)
     check(
         "codex source marker recorded",
-        (iso / ".codex" / ".epsiloneridani-creds-source").read_text(),
+        (iso / ".codex" / ".procyon-creds-source").read_text(),
         str(real / ".codex"),
     )
     check(
@@ -145,10 +145,10 @@ with tempfile.TemporaryDirectory() as root:
     # back to the operator's account.
     check("early return reasserts CLAUDE_CONFIG_DIR", env["CLAUDE_CONFIG_DIR"], str(iso / ".claude"))
     check("early return reasserts CODEX_HOME", env["CODEX_HOME"], str(iso / ".codex"))
-    check("early return reasserts KIRO_HOME", env["EPSILONERIDANI_KIRO_HOME"], str(iso / ".kiro"))
+    check("early return reasserts KIRO_HOME", env["PROCYON_KIRO_HOME"], str(iso / ".kiro"))
     check(
         "early return reasserts Kiro native data",
-        env["EPSILONERIDANI_KIRO_DATA_DIR"],
+        env["PROCYON_KIRO_DATA_DIR"],
         str(iso / "Library" / "Application Support" / "kiro-cli"),
     )
 
@@ -173,13 +173,13 @@ with tempfile.TemporaryDirectory() as root:
     check("Linux still moves $HOME", env["HOME"], str(iso))
     check("Linux isolates CLAUDE_CONFIG_DIR", env["CLAUDE_CONFIG_DIR"], str(iso / ".claude"))
     check("Linux isolates CODEX_HOME", env["CODEX_HOME"], str(iso / ".codex"))
-    check("Linux isolates KIRO_HOME", env["EPSILONERIDANI_KIRO_HOME"], str(iso / ".kiro"))
+    check("Linux isolates KIRO_HOME", env["PROCYON_KIRO_HOME"], str(iso / ".kiro"))
     check(
         "Linux isolates Kiro data",
-        env["EPSILONERIDANI_KIRO_DATA_DIR"],
+        env["PROCYON_KIRO_DATA_DIR"],
         str(iso / ".local" / "share" / "kiro-cli"),
     )
-    check("Linux exports the same data root", env["EPSILONERIDANI_DATA_HOME"], str(iso))
+    check("Linux exports the same data root", env["PROCYON_DATA_HOME"], str(iso))
     # gh and git config are redirected back at the operator's, since the moved $HOME has neither.
     check("Linux redirects GH_CONFIG_DIR", env["GH_CONFIG_DIR"], str(real / ".config" / "gh"))
 
@@ -205,7 +205,7 @@ with tempfile.TemporaryDirectory() as root:
         (iso / ".codex" / "auth.json").read_text(),
         '{"tokens": {"access_token": "the-one-actually-in-use"}}',
     )
-    check("marker names the custom dir", (iso / ".codex" / ".epsiloneridani-creds-source").read_text(), str(custom))
+    check("marker names the custom dir", (iso / ".codex" / ".procyon-creds-source").read_text(), str(custom))
 
 # --- the worker's data follows the WORKER, not $HOME ----------------------------------------------
 # This is the migration hazard: the review store holds an outbox of unpublished records and the
@@ -214,9 +214,9 @@ with tempfile.TemporaryDirectory() as root:
 # exact same paths on both platforms and nothing migrates.
 with tempfile.TemporaryDirectory() as root:
     iso = Path(root) / "iso"
-    saved = {k: os.environ.get(k) for k in ("EPSILONERIDANI_DATA_HOME", "HOME", "CLAIM_GITDIR_BASE")}
+    saved = {k: os.environ.get(k) for k in ("PROCYON_DATA_HOME", "HOME", "CLAIM_GITDIR_BASE")}
     try:
-        os.environ.update(EPSILONERIDANI_DATA_HOME=str(iso), HOME=str(Path(root) / "real"))
+        os.environ.update(PROCYON_DATA_HOME=str(iso), HOME=str(Path(root) / "real"))
         os.environ.pop("CLAIM_GITDIR_BASE", None)
         cfg = tc.Config.resolve("worker1")
         check("store follows the data root", cfg.store_dir.is_relative_to(iso), True)
@@ -226,7 +226,7 @@ with tempfile.TemporaryDirectory() as root:
 
         # An unisolated worker (the 'default' id) has no sentinel: its data stays under the login
         # home, exactly where it has always been.
-        os.environ.pop("EPSILONERIDANI_DATA_HOME", None)
+        os.environ.pop("PROCYON_DATA_HOME", None)
         plain = tc.Config.resolve("default")
         check("unisolated data stays at $HOME", plain.data_home, Path(root) / "real")
     finally:

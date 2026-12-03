@@ -2,11 +2,11 @@
 """A bump round skips a head whose build fails only inside dependencies.
 
 On 2026-11-08 bump PR #163 failed in Physlib's own Velocity/Basic.lean (a mathlib refactor Physlib had
-not caught up with), and three Opus bump rounds were spent on a failure nothing in EpsilonEridani/ could
+not caught up with), and three Opus bump rounds were spent on a failure nothing in Procyon/ could
 fix. bump_triage reads the failing build's log; this pins:
 
   1. failing modules come from Lake's `✖ [i/n] Building|Running <Module>` lines, deduplicated;
-  2. "dependency only" needs at least one failure and no EpsilonEridani module among them;
+  2. "dependency only" needs at least one failure and no Procyon module among them;
   3. the run is the one behind the newest `build` commit status;
   4. anything unreadable (status, log) answers None, i.e. run the round as before;
   5. do_bump on a dependency-only head spends that HEAD's budget, leaves the PR-wide budget alone,
@@ -23,14 +23,14 @@ from types import SimpleNamespace
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-import epsiloneridani_worker as tc
+import procyon_worker as tc
 
 bt = tc.bump_triage
 wu = tc.work_units
 fails = 0
 
 PHYSLIB_ONLY = """\
-✔ [9291/9383] Built EpsilonEridani.QFT.PerturbationTheory.FeynmanDiagrams.BasicExtensions (6.4s)
+✔ [9291/9383] Built Procyon.QFT.PerturbationTheory.FeynmanDiagrams.BasicExtensions (6.4s)
 ✖ [9292/9383] Building Physlib.Relativity.Tensors.RealTensor.Velocity.Basic (5.7s)
 error: Physlib/Relativity/Tensors/RealTensor/Velocity/Basic.lean:27:46: Type mismatch
 ✖ [9293/9383] Building Physlib.Relativity.Tensors.RealTensor.Velocity.Basic (5.7s)
@@ -38,8 +38,8 @@ error: build failed
 """
 MIXED = """\
 ✖ [9264/9358] Running Physlib.Relativity.Tensors.RealTensor.Vector.Causality.Basic
-✖ [9265/9358] Running EpsilonEridani.QFT.Lattice.Continuation.Basic
-error: EpsilonEridani/QFT/Lattice/Continuation/Basic.lean: bad import
+✖ [9265/9358] Running Procyon.QFT.Lattice.Continuation.Basic
+error: Procyon/QFT/Lattice/Continuation/Basic.lean: bad import
 """
 
 
@@ -56,9 +56,9 @@ def main():
     check("Physlib only is dependency only", bt.dependency_only(mods))
     mixed = bt.failing_modules(MIXED)
     check("Running lines count too", len(mixed) == 2, mixed)
-    check("an EpsilonEridani failure is ours to adapt", not bt.dependency_only(mixed))
+    check("an Procyon failure is ours to adapt", not bt.dependency_only(mixed))
     check("nothing parsed is not dependency only", not bt.dependency_only(bt.failing_modules("error: build failed")))
-    check("a lookalike prefix is not ours", bt.dependency_only(["EpsilonEridaniX.Foo"]))
+    check("a lookalike prefix is not ours", bt.dependency_only(["ProcyonX.Foo"]))
     uni = bt.failing_modules("✖ [1/2] Building Physlib.Ωmega.«weird name» (1.0s)\n✖ [2/2] Building Λ.Basic\n")
     check("non-ASCII and guillemet names parse", uni == ["Physlib.Ωmega.«weird name»", "Λ.Basic"], uni)
 

@@ -28,14 +28,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-root = Path(tempfile.mkdtemp(prefix="epsiloneridani-remote-host-test-"))
-for key in ("EPSILONERIDANI_CONFIG_HOME", "EPSILONERIDANI_WORKERS_CONFIG", "EPSILONERIDANI_WORKERS_STATE_DIR"):
+root = Path(tempfile.mkdtemp(prefix="procyon-remote-host-test-"))
+for key in ("PROCYON_CONFIG_HOME", "PROCYON_WORKERS_CONFIG", "PROCYON_WORKERS_STATE_DIR"):
     os.environ.pop(key, None)
 os.environ["XDG_CONFIG_HOME"] = str(root / "config")
 os.environ["XDG_STATE_HOME"] = str(root / "state")
-os.environ["EPSILONERIDANI_RUNTIME_DIR"] = str(root / "run")  # empty: nothing runs on "this" host
+os.environ["PROCYON_RUNTIME_DIR"] = str(root / "run")  # empty: nothing runs on "this" host
 
-import epsiloneridani_worker.worker_manager as wm  # noqa: E402
+import procyon_worker.worker_manager as wm  # noqa: E402
 
 fails = 0
 
@@ -52,7 +52,7 @@ def check(name, got, expect):
 OTHER = "bison-" + wm.this_host()  # any name that is not this host
 state = wm.workers_state_dir()
 state.mkdir(parents=True, exist_ok=True)
-config = root / "config" / "epsiloneridani" / "workers.toml"
+config = root / "config" / "procyon" / "workers.toml"
 config.parent.mkdir(parents=True)
 config.write_text('version = 1\n\n[[workers]]\nid = "w1"\n\n[[workers]]\nid = "w2"\n')
 

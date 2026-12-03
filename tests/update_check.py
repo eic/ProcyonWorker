@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The PyPI update hint: `workers status` and the dashboard say when a newer epsiloneridani is
+"""The PyPI update hint: `workers status` and the dashboard say when a newer procyon is
 published, and which live workers still run older code than the one installed. Never installs.
 
 Properties under test:
@@ -7,7 +7,7 @@ Properties under test:
   - the PyPI answer is cached for a day, a failed lookup for a few hours, and a failure never raises;
   - the notice appears only when PyPI is strictly ahead, names both versions and an upgrade command
     that fits how this copy was installed (pip, uv tool, pipx, VCS; none for an editable checkout);
-  - $EPSILONERIDANI_NO_UPDATE_CHECK=1 and a bare source tree (nothing installed) both mean no check;
+  - $PROCYON_NO_UPDATE_CHECK=1 and a bare source tree (nothing installed) both mean no check;
   - a live worker launched on an older version than the installed one is flagged restart-pending;
   - `workers status` prints the update line and the per-worker hint;
   - `workers restart --all [--after-round]` targets every enabled worker, and ids and --all exclude.
@@ -26,16 +26,16 @@ from types import SimpleNamespace
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
-root = Path(tempfile.mkdtemp(prefix="epsiloneridani-update-test-"))
-for key in ("EPSILONERIDANI_CONFIG_HOME", "EPSILONERIDANI_WORKERS_CONFIG", "EPSILONERIDANI_WORKERS_STATE_DIR"):
+root = Path(tempfile.mkdtemp(prefix="procyon-update-test-"))
+for key in ("PROCYON_CONFIG_HOME", "PROCYON_WORKERS_CONFIG", "PROCYON_WORKERS_STATE_DIR"):
     os.environ.pop(key, None)
 os.environ["XDG_CONFIG_HOME"] = str(root / "config")
 os.environ["XDG_STATE_HOME"] = str(root / "state")
-os.environ["EPSILONERIDANI_RUNTIME_DIR"] = str(root / "run")
-os.environ.pop("EPSILONERIDANI_NO_UPDATE_CHECK", None)
+os.environ["PROCYON_RUNTIME_DIR"] = str(root / "run")
+os.environ.pop("PROCYON_NO_UPDATE_CHECK", None)
 
-import epsiloneridani_worker.update_check as uc  # noqa: E402
-import epsiloneridani_worker.worker_manager as wm  # noqa: E402
+import procyon_worker.update_check as uc  # noqa: E402
+import procyon_worker.worker_manager as wm  # noqa: E402
 
 fails = 0
 
@@ -110,18 +110,18 @@ check("editable install", uc.install_kind("/x/venv"), "editable")
 uc._direct_url = lambda: {"vcs_info": {"vcs": "git"}}
 check("VCS install", uc.install_kind("/x/venv"), "vcs")
 uc._direct_url = lambda: {}
-check("uv tool", uc.install_kind("/home/u/.local/share/uv/tools/epsiloneridani"), "uv-tool")
-check("pipx", uc.install_kind("/home/u/.local/pipx/venvs/epsiloneridani"), "pipx")
+check("uv tool", uc.install_kind("/home/u/.local/share/uv/tools/procyon"), "uv-tool")
+check("pipx", uc.install_kind("/home/u/.local/pipx/venvs/procyon"), "pipx")
 check("plain venv", uc.install_kind("/project/venv"), "pip")
 uc._direct_url = real_direct_url
-check("pip command", uc.upgrade_command("pip", "/v/bin/python"), "/v/bin/python -m pip install -U epsiloneridani")
+check("pip command", uc.upgrade_command("pip", "/v/bin/python"), "/v/bin/python -m pip install -U procyon")
 check(
     "VCS installs move to the release",
     uc.upgrade_command("vcs", "/v/bin/python"),
-    "/v/bin/python -m pip install -U epsiloneridani",
+    "/v/bin/python -m pip install -U procyon",
 )
-check("uv tool command", uc.upgrade_command("uv-tool"), "uv tool upgrade epsiloneridani")
-check("pipx command", uc.upgrade_command("pipx"), "pipx upgrade epsiloneridani")
+check("uv tool command", uc.upgrade_command("uv-tool"), "uv tool upgrade procyon")
+check("pipx command", uc.upgrade_command("pipx"), "pipx upgrade procyon")
 check("editable: no package command", uc.upgrade_command("editable"), None)
 
 # --- the notice ----------------------------------------------------------------------------------------
@@ -142,7 +142,7 @@ def notice(installed, latest, now=T0):
 info = notice("0.16.0", "0.17.0")
 check("newer on PyPI: a notice", (info.installed, info.latest) if info else None, ("0.16.0", "0.17.0"))
 check("it names both versions", "0.17.0 is available (installed 0.16.0)" in info.message(), True)
-check("and the graceful restart", "epsiloneridani workers restart --all --after-round" in info.message(), True)
+check("and the graceful restart", "procyon workers restart --all --after-round" in info.message(), True)
 check("same version: none", notice("0.16.0", "0.16.0"), None)
 check("installed is ahead: none", notice("0.17.0", "0.16.0"), None)
 check("PyPI did not answer: none", notice("0.16.0", None), None)
@@ -150,9 +150,9 @@ check("a dev build of X is told about the final X", notice("0.16.1.dev3+g1234", 
 check("a dev build ahead of PyPI: none", notice("0.17.0.dev3", "0.16.0"), None)
 check("a post-release of X: none for X", notice("0.16.0.post1", "0.16.0"), None)
 check("not installed (a bare source tree): none", notice(None, "0.17.0"), None)
-os.environ["EPSILONERIDANI_NO_UPDATE_CHECK"] = "1"
+os.environ["PROCYON_NO_UPDATE_CHECK"] = "1"
 check("disabled by env: none", notice("0.16.0", "0.17.0"), None)
-os.environ.pop("EPSILONERIDANI_NO_UPDATE_CHECK", None)
+os.environ.pop("PROCYON_NO_UPDATE_CHECK", None)
 editable = uc.UpdateInfo("0.16.0", "0.17.0", None)
 check("editable notice says to update the checkout", "update your checkout" in editable.message(), True)
 
@@ -183,7 +183,7 @@ item = {
     "spec": specs[0].as_dict(),
 }
 lines = wm._worker_status_lines(config, [item], True, width=200, update=info.message())
-check("status prints the update line", any(line.startswith("update:  epsiloneridani 0.17.0") for line in lines), True)
+check("status prints the update line", any(line.startswith("update:  procyon 0.17.0") for line in lines), True)
 check(
     "and flags the worker still on older code",
     any(line.startswith("a — ") and "running 0.16.0; restart to pick up 0.17.0" in line for line in lines),

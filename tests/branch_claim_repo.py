@@ -18,10 +18,10 @@ from types import SimpleNamespace
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
-from epsiloneridani_worker import github as gh_mod  # noqa: E402
-from epsiloneridani_worker import round as round_mod  # noqa: E402
+from procyon_worker import github as gh_mod  # noqa: E402
+from procyon_worker import round as round_mod  # noqa: E402
 
-CLAIMS = "eic/epsiloneridani-claims"
+CLAIMS = "eic/procyon-claims"
 
 
 class FakeContext:
@@ -45,12 +45,12 @@ class Harness:
 
         for key in (
             "CLAIM_REPO",
-            "EPSILONERIDANI_CLAIM_KEY",
-            "EPSILONERIDANI_CLAIM_REPO",
-            "EPSILONERIDANI_CLAIM_SH",
-            "EPSILONERIDANI_PUSH_EXPECT",
-            "EPSILONERIDANI_PUSH_REF",
-            "EPSILONERIDANI_PUSH_REMOTE",
+            "PROCYON_CLAIM_KEY",
+            "PROCYON_CLAIM_REPO",
+            "PROCYON_CLAIM_SH",
+            "PROCYON_PUSH_EXPECT",
+            "PROCYON_PUSH_REF",
+            "PROCYON_PUSH_REMOTE",
         ):
             os.environ.pop(key, None)
         if override is not None:
@@ -104,34 +104,34 @@ def check(name, fn):
 
 def shared_namespace_lifecycle():
     with Harness([0]) as h:
-        assert h.claims.begin_branch_work(143, "abc", "feature", "alice", "EpsilonEridani")
+        assert h.claims.begin_branch_work(143, "abc", "feature", "alice", "Procyon")
         assert h.acquired_from == [CLAIMS]
         assert h.heartbeats == [("branch/143", CLAIMS)]
         assert "CLAIM_REPO" not in os.environ
-        assert os.environ["EPSILONERIDANI_CLAIM_REPO"] == CLAIMS
+        assert os.environ["PROCYON_CLAIM_REPO"] == CLAIMS
         # The arbiter still pushes to the head repository; only the claim moved.
-        assert os.environ["EPSILONERIDANI_PUSH_REMOTE"] == "https://github.com/alice/EpsilonEridani"
+        assert os.environ["PROCYON_PUSH_REMOTE"] == "https://github.com/alice/Procyon"
         h.claims.release()
         assert h.released_from == [CLAIMS]
-        assert "EPSILONERIDANI_CLAIM_KEY" not in os.environ
-        assert "EPSILONERIDANI_CLAIM_REPO" not in os.environ
+        assert "PROCYON_CLAIM_KEY" not in os.environ
+        assert "PROCYON_CLAIM_REPO" not in os.environ
 
 
 def fork_namespace_lifecycle():
-    with Harness([0], resolved="alice/EpsilonEridani") as h:
+    with Harness([0], resolved="alice/Procyon") as h:
         # An operator with no shared access claims in their own fork, for any PR, including one whose
         # head lives somewhere they could never push.
-        assert h.claims.begin_branch_work(91, "abc", "feature", "bob", "EpsilonEridani")
-        assert h.acquired_from == ["alice/EpsilonEridani"]
-        assert h.heartbeats == [("branch/91", "alice/EpsilonEridani")]
-        assert os.environ["EPSILONERIDANI_PUSH_REMOTE"] == "https://github.com/bob/EpsilonEridani"
+        assert h.claims.begin_branch_work(91, "abc", "feature", "bob", "Procyon")
+        assert h.acquired_from == ["alice/Procyon"]
+        assert h.heartbeats == [("branch/91", "alice/Procyon")]
+        assert os.environ["PROCYON_PUSH_REMOTE"] == "https://github.com/bob/Procyon"
         h.claims.release()
-        assert h.released_from == ["alice/EpsilonEridani"]
+        assert h.released_from == ["alice/Procyon"]
 
 
 def head_repository_is_never_the_claim_repository():
     with Harness([0]) as h:
-        assert h.claims.begin_branch_work(7, "abc", "feature", "eic", "EpsilonEridani")
+        assert h.claims.begin_branch_work(7, "abc", "feature", "eic", "Procyon")
         # Canonical is never chosen, not even when the PR head is on it: nobody outside the org can
         # push there, and a claim repo you cannot push to errors on every acquire.
         assert h.acquired_from == [CLAIMS]
@@ -139,10 +139,10 @@ def head_repository_is_never_the_claim_repository():
 
 def explicit_override():
     with Harness([0], override="coordination/claims") as h:
-        assert h.claims.begin_branch_work(143, "abc", "feature", "alice", "EpsilonEridani")
+        assert h.claims.begin_branch_work(143, "abc", "feature", "alice", "Procyon")
         assert h.acquired_from == ["coordination/claims"]
         assert h.heartbeats == [("branch/143", "coordination/claims")]
-        assert os.environ["EPSILONERIDANI_CLAIM_REPO"] == "coordination/claims"
+        assert os.environ["PROCYON_CLAIM_REPO"] == "coordination/claims"
         h.claims.release()
         assert h.released_from == ["coordination/claims"]
         assert os.environ["CLAIM_REPO"] == "coordination/claims"
@@ -150,29 +150,29 @@ def explicit_override():
 
 def skipped_candidate_does_not_leak():
     with Harness([1, 0]) as h:
-        assert not h.claims.begin_branch_work(1, "a", "one", "alice", "EpsilonEridani")
-        assert "EPSILONERIDANI_CLAIM_KEY" not in os.environ
-        assert "EPSILONERIDANI_CLAIM_REPO" not in os.environ
-        assert h.claims.begin_branch_work(2, "b", "two", "bob", "EpsilonEridani")
+        assert not h.claims.begin_branch_work(1, "a", "one", "alice", "Procyon")
+        assert "PROCYON_CLAIM_KEY" not in os.environ
+        assert "PROCYON_CLAIM_REPO" not in os.environ
+        assert h.claims.begin_branch_work(2, "b", "two", "bob", "Procyon")
         assert h.acquired_from == [CLAIMS, CLAIMS]
         assert h.heartbeats == [("branch/2", CLAIMS)]
-        assert os.environ["EPSILONERIDANI_PUSH_REMOTE"] == "https://github.com/bob/EpsilonEridani"
+        assert os.environ["PROCYON_PUSH_REMOTE"] == "https://github.com/bob/Procyon"
         h.claims.release()
         assert h.released_from == [CLAIMS]
 
 
 def acquire_error_fails_open():
     with Harness([2]) as h:
-        assert h.claims.begin_branch_work(143, "abc", "feature", "alice", "EpsilonEridani")
+        assert h.claims.begin_branch_work(143, "abc", "feature", "alice", "Procyon")
         assert h.acquired_from == [CLAIMS]
         assert h.heartbeats == []
         assert h.claims.held is None
         # No claim key means git-safe-push has no lease to fail closed on: an unreachable claim
         # namespace must not be able to block a finished round from pushing.
-        assert "EPSILONERIDANI_CLAIM_KEY" not in os.environ
-        assert "EPSILONERIDANI_CLAIM_REPO" not in os.environ
+        assert "PROCYON_CLAIM_KEY" not in os.environ
+        assert "PROCYON_CLAIM_REPO" not in os.environ
         assert "CLAIM_REPO" not in os.environ
-        assert os.environ["EPSILONERIDANI_PUSH_EXPECT"] == "abc"
+        assert os.environ["PROCYON_PUSH_EXPECT"] == "abc"
 
 
 def heartbeat_child_uses_selected_repo():
@@ -195,7 +195,7 @@ def heartbeat_child_uses_selected_repo():
     try:
         claims.start_heartbeat("branch/143", CLAIMS)
         assert captured["env"]["CLAIM_REPO"] == CLAIMS
-        assert captured["env"]["EPSILONERIDANI_CLAIM_SH"] == round_mod.CLAIM_SH
+        assert captured["env"]["PROCYON_CLAIM_SH"] == round_mod.CLAIM_SH
     finally:
         claims.stop_heartbeat()
         round_mod.subprocess.Popen = real_popen
@@ -216,12 +216,12 @@ def safe_push_scopes_claim_repo():
             "PATH": f"{tmp}:{os.environ['PATH']}",
             "CLAIM_LOG": str(claim_log),
             "CLAIM_REPO": "coordination/global",
-            "EPSILONERIDANI_CLAIM_KEY": "branch/143",
-            "EPSILONERIDANI_CLAIM_REPO": CLAIMS,
-            "EPSILONERIDANI_CLAIM_SH": str(claim),
-            "EPSILONERIDANI_PUSH_REF": "feature",
-            "EPSILONERIDANI_PUSH_EXPECT": "abc",
-            "EPSILONERIDANI_PUSH_REMOTE": "https://github.com/alice/EpsilonEridani",
+            "PROCYON_CLAIM_KEY": "branch/143",
+            "PROCYON_CLAIM_REPO": CLAIMS,
+            "PROCYON_CLAIM_SH": str(claim),
+            "PROCYON_PUSH_REF": "feature",
+            "PROCYON_PUSH_EXPECT": "abc",
+            "PROCYON_PUSH_REMOTE": "https://github.com/alice/Procyon",
         }
         result = subprocess.run([REPO / "scripts" / "git-safe-push"], env=env, capture_output=True, text=True)
         assert result.returncode == 0, result.stderr

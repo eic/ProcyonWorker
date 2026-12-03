@@ -5,8 +5,8 @@
 # ///
 """Headless smoke for the Textual dashboard: build the app with a STUB survey loader (no GitHub, no
 tty) and drive it with App.run_test(). Covers the lag fix (cursor/dials are local state), expand/
-collapse, the launch follow-up, the roadmap-only picker (exercises the OptionList.OptionSelected
-path end-to-end, so attribute-name drift across textual versions is caught), the stale roadmap-row
+collapse, the launch follow-up, the analysis-only picker (exercises the OptionList.OptionSelected
+path end-to-end, so attribute-name drift across textual versions is caught), the stale analysis-row
 redraw, prefs persistence + env-override precedence, and the stale-survey load-token guard.
 Exit 0 = all checks pass, 1 = a failure."""
 
@@ -20,23 +20,23 @@ from pathlib import Path
 from types import SimpleNamespace
 
 # Isolate the prefs file: persistence must land here, not in the operator's real ~/.config.
-_CFGDIR = tempfile.mkdtemp(prefix="epsiloneridani-prefs-")
+_CFGDIR = tempfile.mkdtemp(prefix="procyon-prefs-")
 for _key in (
-    "EPSILONERIDANI_CONFIG_HOME",
-    "EPSILONERIDANI_WORKERS_CONFIG",
-    "EPSILONERIDANI_WORKERS_STATE_DIR",
-    "EPSILONERIDANI_RUNTIME_DIR",
+    "PROCYON_CONFIG_HOME",
+    "PROCYON_WORKERS_CONFIG",
+    "PROCYON_WORKERS_STATE_DIR",
+    "PROCYON_RUNTIME_DIR",
 ):
     os.environ.pop(_key, None)
 os.environ["XDG_CONFIG_HOME"] = _CFGDIR
 os.environ["XDG_STATE_HOME"] = str(Path(_CFGDIR) / "state-home")
-os.environ["EPSILONERIDANI_RUNTIME_DIR"] = str(Path(_CFGDIR) / "runtime")
-os.environ.pop("EPSILONERIDANI_ROADMAP_ONLY", None)  # start from a known (unset) area state
-os.environ.pop("EPSILONERIDANI_ROADMAP_SKIP", None)
+os.environ["PROCYON_RUNTIME_DIR"] = str(Path(_CFGDIR) / "runtime")
+os.environ.pop("PROCYON_ANALYSIS_ONLY", None)  # start from a known (unset) area state
+os.environ.pop("PROCYON_ANALYSIS_SKIP", None)
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-import epsiloneridani_worker as tc
+import procyon_worker as tc
 
 assert tc.default_workers_config().is_relative_to(Path(_CFGDIR)), (
     f"dashboard test configuration escaped its temporary root: {tc.default_workers_config()}"
@@ -81,14 +81,14 @@ def fake_survey(next_stage="review"):
         ("ready-to-merge", 0, 0),
     ]
     sv.reviewable.actionable = [tc.Candidate(101, "x"), tc.Candidate(102, "x")]
-    _f = tc.roadmap_only()  # mirror survey()'s sanitization: None → "auto"
-    sv.roadmap_only = "auto" if _f is None else (_f or "any")
-    sv.roadmap_skip = tc.roadmap_skip()
+    _f = tc.analysis_only()  # mirror survey()'s sanitization: None → "auto"
+    sv.analysis_only = "auto" if _f is None else (_f or "any")
+    sv.analysis_skip = tc.analysis_skip()
     sv._mine_open_prs = [
         tc.PRInfo(
             number=200 + n,
             head_oid="x",
-            head_ref="roadmap/x",
+            head_ref="analysis/x",
             head_owner="o",
             head_repo="r",
             is_draft=False,
@@ -96,11 +96,11 @@ def fake_survey(next_stage="review"):
             author="me",
             build_success=True,
             build_failed=False,
-            labels=("roadmap/algebra" if n < tc.MAX_OPEN_PRS else "roadmap/topology",),
+            labels=("analysis/algebra" if n < tc.MAX_OPEN_PRS else "analysis/topology",),
         )
         for n in range(tc.MAX_OPEN_PRS + 1)
     ]
-    sv.rescope_roadmap()
+    sv.rescope_analysis()
     sv.next_auto_stage = next_stage
     return sv
 
@@ -109,7 +109,7 @@ def loader():
     return fake_survey(), {}, ["algebra", "topology"]
 
 
-CFG = SimpleNamespace(logdir=Path("/tmp/epsiloneridani-test"), home=Path(_CFGDIR), state=Path(_CFGDIR) / "state")
+CFG = SimpleNamespace(logdir=Path("/tmp/procyon-test"), home=Path(_CFGDIR), state=Path(_CFGDIR) / "state")
 
 
 async def await_survey(app, pilot):
@@ -147,7 +147,7 @@ async def test_dashboard():
         await pilot.press("left")
         check("collapse removed them", table.row_count == before)
 
-        # roadmap-only picker: open, move to "topology", select. Drives OptionList end-to-end so a
+        # analysis-only picker: open, move to "topology", select. Drives OptionList end-to-end so a
         # textual rename of the OptionSelected attribute would fail here, not silently at runtime.
         await pilot.press("o")
         await pilot.pause(0.15)
@@ -155,10 +155,10 @@ async def test_dashboard():
         await pilot.press("down")  # algebra -> topology
         await pilot.press("enter")
         await pilot.pause(0.1)
-        check("only picker set env area to topology", os.environ.get("EPSILONERIDANI_ROADMAP_ONLY") == "topology")
-        check("roadmap row area updated immediately (no stale redraw)", app.sv.roadmap_only == "topology")
-        check("roadmap row count rescoped immediately", app.sv.n_mine_open == 1)
-        check("roadmap row backpressure rescoped immediately", app.sv.roadmap_backpressure is False)
+        check("only picker set env area to topology", os.environ.get("PROCYON_ANALYSIS_ONLY") == "topology")
+        check("analysis row area updated immediately (no stale redraw)", app.sv.analysis_only == "topology")
+        check("analysis row count rescoped immediately", app.sv.n_mine_open == 1)
+        check("analysis row backpressure rescoped immediately", app.sv.analysis_backpressure is False)
 
         # a digit jumps the cursor to that kind and launches a one-round follow-up (then exits)
         await pilot.press("2")
@@ -173,7 +173,7 @@ async def test_dashboard():
     saved = json.loads(prefs_file.read_text())
     check("prefs persisted model=codex", saved.get("model") == "codex")
     check("prefs persisted bubble=True", saved.get("bubble") is True)
-    check("prefs persisted user-chosen only=topology", saved.get("roadmap_only") == "topology")
+    check("prefs persisted user-chosen only=topology", saved.get("analysis_only") == "topology")
 
     app2 = tc._dashboard_app(CFG, loader=loader)
     async with app2.run_test() as pilot:
@@ -184,11 +184,11 @@ async def test_dashboard():
 
 async def test_cursor_before_load():
     """#2: a cursor move made before the first survey lands must not be snapped back by the
-    auto-select. Use a slow loader whose next_auto (roadmap, idx 5) differs from where we move."""
+    auto-select. Use a slow loader whose next_auto (analysis, idx 5) differs from where we move."""
 
     def slow():
         time.sleep(0.6)
-        return fake_survey(next_stage="roadmap"), {}, []
+        return fake_survey(next_stage="analysis"), {}, []
 
     app = tc._dashboard_app(CFG, loader=slow)
     async with app.run_test() as pilot:
@@ -198,15 +198,15 @@ async def test_cursor_before_load():
         moved = app.sel
         await await_survey(app, pilot)  # first survey now lands
         check("user cursor survives the initial load", app.sel == moved == 1)
-        check("auto-select did not snap to next_auto (roadmap)", tc.ALLOWED_TASKS[app.sel] != "roadmap")
+        check("auto-select did not snap to next_auto (analysis)", tc.ALLOWED_TASKS[app.sel] != "analysis")
 
 
 async def test_sticky_env_focus():
-    """#5: a transient EPSILONERIDANI_ROADMAP_ONLY override must NOT be written into prefs by an unrelated
+    """#5: a transient PROCYON_ANALYSIS_ONLY override must NOT be written into prefs by an unrelated
     dial change, or it becomes sticky on later runs that have no env override."""
-    cfgdir = tempfile.mkdtemp(prefix="epsiloneridani-prefs-env-")
+    cfgdir = tempfile.mkdtemp(prefix="procyon-prefs-env-")
     os.environ["XDG_CONFIG_HOME"] = cfgdir
-    os.environ["EPSILONERIDANI_ROADMAP_ONLY"] = "EnvOnly"
+    os.environ["PROCYON_ANALYSIS_ONLY"] = "EnvOnly"
     try:
         cfg = SimpleNamespace(logdir=Path("/tmp/x"), home=Path(cfgdir), state=Path(cfgdir) / "state")
         app = tc._dashboard_app(cfg, loader=loader)
@@ -216,9 +216,9 @@ async def test_sticky_env_focus():
             await pilot.pause(0.05)
         saved = json.loads(tc._prefs_path(cfg).read_text())
         check("model-only change saved the model", saved.get("model") == "codex")
-        check("env-only area NOT persisted as sticky", saved.get("roadmap_only") != "EnvOnly")
+        check("env-only area NOT persisted as sticky", saved.get("analysis_only") != "EnvOnly")
     finally:
-        os.environ.pop("EPSILONERIDANI_ROADMAP_ONLY", None)
+        os.environ.pop("PROCYON_ANALYSIS_ONLY", None)
         os.environ["XDG_CONFIG_HOME"] = _CFGDIR
 
 
@@ -232,8 +232,8 @@ def test_load_token():
 
 
 def test_random_default():
-    """The new default: with no area pinned, do_roadmap resolves "auto" to a random roadmap area
-    (and falls back to "all areas" when the area list can't be fetched). --roadmap-skip removes
+    """The new default: with no area pinned, do_analysis resolves "auto" to a random analysis area
+    (and falls back to "all areas" when the area list can't be fetched). --analysis-skip removes
     areas from the random pick and is injected into the prompt. Stub the IO so only the
     area-resolution + prompt substitution runs."""
     captured = {}
@@ -243,56 +243,56 @@ def test_random_default():
             "fetch_ref",
             "prepare_checkout",
             "run_agent_host",
-            "roadmap_areas",
+            "analysis_areas",
             "ensure_fork",
             "administrative_hold_avoid_list",
         )
     }
     orig_choice = tc.random.choice
     tc.work_units.fetch_ref = lambda *a, **k: True
-    tc.work_units.ensure_fork = lambda: "alice/EpsilonEridani"  # do_roadmap forks before launching; stub it
+    tc.work_units.ensure_fork = lambda: "alice/Procyon"  # do_analysis forks before launching; stub it
     tc.work_units.administrative_hold_avoid_list = lambda *_args: "none"
     tc.work_units.prepare_checkout = lambda cfg: True
     tc.work_units.run_agent_host = lambda cwd, prompt, work_model, logdir: (captured.update(prompt=prompt), 0)[1]
     cfg = SimpleNamespace(
-        state=Path("/tmp/epsiloneridani-test/state"),
-        checkout=Path("/tmp/epsiloneridani-test/co"),
-        logdir=Path("/tmp/epsiloneridani-test"),
+        state=Path("/tmp/procyon-test/state"),
+        checkout=Path("/tmp/procyon-test/co"),
+        logdir=Path("/tmp/procyon-test"),
         wid="default",
     )
     w = SimpleNamespace(cfg=cfg, gh=object())
     opts = SimpleNamespace(agent_name="Claude Code", work_model="claude")
     try:
         # areas available → a random area is chosen and substituted into the prompt
-        tc.work_units.roadmap_areas = lambda gh: ["algebra", "topology"]
+        tc.work_units.analysis_areas = lambda gh: ["algebra", "topology"]
         tc.random.choice = lambda seq: seq[-1]  # deterministic: the last remaining area
-        tc.do_roadmap(w, None, tc.Candidate(0, "", "auto"), opts, False)
+        tc.do_analysis(w, None, tc.Candidate(0, "", "auto"), opts, False)
         check("auto leaves no __ONLY__ placeholder", "__ONLY__" not in captured["prompt"])
         check("auto leaves no __SKIP__ placeholder", "__SKIP__" not in captured["prompt"])
         check("auto picked the area from the list", "`topology`" in captured["prompt"])
         check("no skip set → prompt says none", "`none`" in captured["prompt"])
-        # --roadmap-skip excludes an area from the random pick (so only "topology" remains)
+        # --analysis-skip excludes an area from the random pick (so only "topology" remains)
         captured.clear()
-        os.environ["EPSILONERIDANI_ROADMAP_SKIP"] = "algebra"
-        tc.do_roadmap(w, None, tc.Candidate(0, "", "auto"), opts, False)
+        os.environ["PROCYON_ANALYSIS_SKIP"] = "algebra"
+        tc.do_analysis(w, None, tc.Candidate(0, "", "auto"), opts, False)
         check("auto skips the excluded area", "`topology`" in captured["prompt"])
         check("skipped area named in the prompt", "algebra" in captured["prompt"])
-        os.environ.pop("EPSILONERIDANI_ROADMAP_SKIP", None)
+        os.environ.pop("PROCYON_ANALYSIS_SKIP", None)
         # no areas (fetch failed) → fall back to all areas ("any")
         captured.clear()
-        tc.work_units.roadmap_areas = lambda gh: []
-        tc.do_roadmap(w, None, tc.Candidate(0, "", "auto"), opts, False)
+        tc.work_units.analysis_areas = lambda gh: []
+        tc.do_analysis(w, None, tc.Candidate(0, "", "auto"), opts, False)
         check("auto falls back to all areas when the list is empty", "`any`" in captured["prompt"])
     finally:
         for k, v in orig.items():
             setattr(tc.work_units, k, v)
         tc.random.choice = orig_choice
-        os.environ.pop("EPSILONERIDANI_ROADMAP_SKIP", None)
-        os.environ.pop("EPSILONERIDANI_REQUIRE_TARGET_MARKER", None)
+        os.environ.pop("PROCYON_ANALYSIS_SKIP", None)
+        os.environ.pop("PROCYON_REQUIRE_TARGET_MARKER", None)
 
 
 def test_skip_edge_cases():
-    """do_roadmap edge cases: an explicit --roadmap-only that overlaps --roadmap-skip must NOT tell
+    """do_analysis edge cases: an explicit --analysis-only that overlaps --analysis-skip must NOT tell
     the agent to avoid its own pinned area (a contradiction), and skipping every known area in auto
     mode must raise NoProgress rather than launch a doomed round."""
     captured = {}
@@ -302,36 +302,36 @@ def test_skip_edge_cases():
             "fetch_ref",
             "prepare_checkout",
             "run_agent_host",
-            "roadmap_areas",
+            "analysis_areas",
             "ensure_fork",
             "administrative_hold_avoid_list",
         )
     }
     tc.work_units.fetch_ref = lambda *a, **k: True
-    tc.work_units.ensure_fork = lambda: "alice/EpsilonEridani"  # do_roadmap forks before launching; stub it
+    tc.work_units.ensure_fork = lambda: "alice/Procyon"  # do_analysis forks before launching; stub it
     tc.work_units.administrative_hold_avoid_list = lambda *_args: "none"
     tc.work_units.prepare_checkout = lambda cfg: True
     tc.work_units.run_agent_host = lambda cwd, prompt, work_model, logdir: (captured.update(prompt=prompt), 0)[1]
-    tc.work_units.roadmap_areas = lambda gh: ["algebra", "topology"]
+    tc.work_units.analysis_areas = lambda gh: ["algebra", "topology"]
     cfg = SimpleNamespace(
-        state=Path("/tmp/epsiloneridani-test/state"),
-        checkout=Path("/tmp/epsiloneridani-test/co"),
-        logdir=Path("/tmp/epsiloneridani-test"),
+        state=Path("/tmp/procyon-test/state"),
+        checkout=Path("/tmp/procyon-test/co"),
+        logdir=Path("/tmp/procyon-test"),
         wid="default",
     )
     w = SimpleNamespace(cfg=cfg, gh=object())
     opts = SimpleNamespace(agent_name="Claude Code", work_model="claude")
     try:
-        # --roadmap-only algebra overlaps --roadmap-skip algebra → only wins, skip line drops algebra
-        os.environ["EPSILONERIDANI_ROADMAP_SKIP"] = "algebra,topology"
-        tc.do_roadmap(w, None, tc.Candidate(0, "", "algebra"), opts, False)
+        # --analysis-only algebra overlaps --analysis-skip algebra → only wins, skip line drops algebra
+        os.environ["PROCYON_ANALYSIS_SKIP"] = "algebra,topology"
+        tc.do_analysis(w, None, tc.Candidate(0, "", "algebra"), opts, False)
         check("pinned area still drives the prompt", "`algebra`" in captured["prompt"])
         check("pinned area not listed as skipped", "Never target `topology`" in captured["prompt"])
         # auto mode with every known area skipped → NoProgress (not a fallback to "any")
         captured.clear()
         raised = False
         try:
-            tc.do_roadmap(w, None, tc.Candidate(0, "", "auto"), opts, False)
+            tc.do_analysis(w, None, tc.Candidate(0, "", "auto"), opts, False)
         except tc.NoProgress:
             raised = True
         check("all-areas-skipped auto raises NoProgress", raised)
@@ -339,96 +339,96 @@ def test_skip_edge_cases():
     finally:
         for k, v in orig.items():
             setattr(tc.work_units, k, v)
-        os.environ.pop("EPSILONERIDANI_ROADMAP_SKIP", None)
-        os.environ.pop("EPSILONERIDANI_REQUIRE_TARGET_MARKER", None)
+        os.environ.pop("PROCYON_ANALYSIS_SKIP", None)
+        os.environ.pop("PROCYON_REQUIRE_TARGET_MARKER", None)
 
 
 def test_launch_cmd_skip_tristate():
     """launch_cmd embeds the raw skip value verbatim: omitted when None, but an explicit empty string
-    is preserved so a copied command clears an inherited EPSILONERIDANI_ROADMAP_SKIP."""
-    check("None skip omits the flag", "--roadmap-skip" not in tc.launch_cmd(None, "auto", False, False, None, None))
-    check("empty skip is preserved", tc.launch_cmd(None, "auto", False, False, None, "")[-2:] == ["--roadmap-skip", ""])
+    is preserved so a copied command clears an inherited PROCYON_ANALYSIS_SKIP."""
+    check("None skip omits the flag", "--analysis-skip" not in tc.launch_cmd(None, "auto", False, False, None, None))
+    check("empty skip is preserved", tc.launch_cmd(None, "auto", False, False, None, "")[-2:] == ["--analysis-skip", ""])
     check(
         "non-empty skip passed through",
-        tc.launch_cmd(None, "auto", False, False, None, "a,b")[-2:] == ["--roadmap-skip", "a,b"],
+        tc.launch_cmd(None, "auto", False, False, None, "a,b")[-2:] == ["--analysis-skip", "a,b"],
     )
 
 
-def test_roadmap_skip_parse():
-    """roadmap_skip() parses the comma-separated env into a deduped, sorted list (empties dropped)."""
-    old = os.environ.get("EPSILONERIDANI_ROADMAP_SKIP")
+def test_analysis_skip_parse():
+    """analysis_skip() parses the comma-separated env into a deduped, sorted list (empties dropped)."""
+    old = os.environ.get("PROCYON_ANALYSIS_SKIP")
     try:
-        os.environ["EPSILONERIDANI_ROADMAP_SKIP"] = " topology , algebra ,, topology "
-        check("skip parsed, deduped, sorted", tc.roadmap_skip() == ["algebra", "topology"])
-        os.environ["EPSILONERIDANI_ROADMAP_SKIP"] = ""
-        check("blank skip → empty list", tc.roadmap_skip() == [])
-        os.environ.pop("EPSILONERIDANI_ROADMAP_SKIP", None)
-        check("unset skip → empty list", tc.roadmap_skip() == [])
+        os.environ["PROCYON_ANALYSIS_SKIP"] = " topology , algebra ,, topology "
+        check("skip parsed, deduped, sorted", tc.analysis_skip() == ["algebra", "topology"])
+        os.environ["PROCYON_ANALYSIS_SKIP"] = ""
+        check("blank skip → empty list", tc.analysis_skip() == [])
+        os.environ.pop("PROCYON_ANALYSIS_SKIP", None)
+        check("unset skip → empty list", tc.analysis_skip() == [])
     finally:
         if old is None:
-            os.environ.pop("EPSILONERIDANI_ROADMAP_SKIP", None)
+            os.environ.pop("PROCYON_ANALYSIS_SKIP", None)
         else:
-            os.environ["EPSILONERIDANI_ROADMAP_SKIP"] = old
+            os.environ["PROCYON_ANALYSIS_SKIP"] = old
 
 
 def test_bare_cli_ignores_prefs():
-    """Requirement 1: a saved dashboard pref must NOT be read by a bare CLI run. roadmap_only()/
-    roadmap_skip() consult only the env, so with a prefs file present but the env unset they stay
+    """Requirement 1: a saved dashboard pref must NOT be read by a bare CLI run. analysis_only()/
+    analysis_skip() consult only the env, so with a prefs file present but the env unset they stay
     at their unset defaults."""
-    cfgdir = tempfile.mkdtemp(prefix="epsiloneridani-prefs-cli-")
+    cfgdir = tempfile.mkdtemp(prefix="procyon-prefs-cli-")
     old_xdg = os.environ.get("XDG_CONFIG_HOME")
-    old_only = os.environ.pop("EPSILONERIDANI_ROADMAP_ONLY", None)
-    old_skip = os.environ.pop("EPSILONERIDANI_ROADMAP_SKIP", None)
+    old_only = os.environ.pop("PROCYON_ANALYSIS_ONLY", None)
+    old_skip = os.environ.pop("PROCYON_ANALYSIS_SKIP", None)
     os.environ["XDG_CONFIG_HOME"] = cfgdir
     try:
         cfg = SimpleNamespace(home=Path(cfgdir))
         tc.save_dashboard_prefs(
-            cfg, {"model": "auto", "bubble": False, "roadmap_only": "SavedArea", "roadmap_skip": "SkipArea"}
+            cfg, {"model": "auto", "bubble": False, "analysis_only": "SavedArea", "analysis_skip": "SkipArea"}
         )
-        check("bare CLI only is None (auto), ignoring the saved pref", tc.roadmap_only() is None)
-        check("bare CLI skip is empty, ignoring the saved pref", tc.roadmap_skip() == [])
+        check("bare CLI only is None (auto), ignoring the saved pref", tc.analysis_only() is None)
+        check("bare CLI skip is empty, ignoring the saved pref", tc.analysis_skip() == [])
     finally:
         os.environ["XDG_CONFIG_HOME"] = _CFGDIR if old_xdg is None else old_xdg
         if old_only is not None:
-            os.environ["EPSILONERIDANI_ROADMAP_ONLY"] = old_only
+            os.environ["PROCYON_ANALYSIS_ONLY"] = old_only
         if old_skip is not None:
-            os.environ["EPSILONERIDANI_ROADMAP_SKIP"] = old_skip
+            os.environ["PROCYON_ANALYSIS_SKIP"] = old_skip
 
 
 def test_dashboard_uses_saved_pref():
     """Requirement 1 (other half): the dashboard DOES apply the saved only/skip — on init it seeds the
     process env (so its display and any launched round inherit it) when the env is unset."""
-    cfgdir = tempfile.mkdtemp(prefix="epsiloneridani-prefs-dash-")
+    cfgdir = tempfile.mkdtemp(prefix="procyon-prefs-dash-")
     old_xdg = os.environ.get("XDG_CONFIG_HOME")
-    old_only = os.environ.pop("EPSILONERIDANI_ROADMAP_ONLY", None)
-    old_skip = os.environ.pop("EPSILONERIDANI_ROADMAP_SKIP", None)
+    old_only = os.environ.pop("PROCYON_ANALYSIS_ONLY", None)
+    old_skip = os.environ.pop("PROCYON_ANALYSIS_SKIP", None)
     os.environ["XDG_CONFIG_HOME"] = cfgdir
     try:
         cfg = SimpleNamespace(home=Path(cfgdir), state=Path(cfgdir) / "state", logdir=Path("/tmp/x"))
         tc.save_dashboard_prefs(
-            cfg, {"model": "auto", "bubble": False, "roadmap_only": "topology", "roadmap_skip": "algebra"}
+            cfg, {"model": "auto", "bubble": False, "analysis_only": "topology", "analysis_skip": "algebra"}
         )
         tc._dashboard_app(cfg, loader=loader)  # runs the saved-pref restore
         check(
-            "dashboard applied the saved only to the env", os.environ.get("EPSILONERIDANI_ROADMAP_ONLY") == "topology"
+            "dashboard applied the saved only to the env", os.environ.get("PROCYON_ANALYSIS_ONLY") == "topology"
         )
-        check("dashboard applied the saved skip to the env", os.environ.get("EPSILONERIDANI_ROADMAP_SKIP") == "algebra")
+        check("dashboard applied the saved skip to the env", os.environ.get("PROCYON_ANALYSIS_SKIP") == "algebra")
     finally:
-        os.environ.pop("EPSILONERIDANI_ROADMAP_ONLY", None)
-        os.environ.pop("EPSILONERIDANI_ROADMAP_SKIP", None)
+        os.environ.pop("PROCYON_ANALYSIS_ONLY", None)
+        os.environ.pop("PROCYON_ANALYSIS_SKIP", None)
         os.environ["XDG_CONFIG_HOME"] = _CFGDIR if old_xdg is None else old_xdg
         if old_only is not None:
-            os.environ["EPSILONERIDANI_ROADMAP_ONLY"] = old_only
+            os.environ["PROCYON_ANALYSIS_ONLY"] = old_only
         if old_skip is not None:
-            os.environ["EPSILONERIDANI_ROADMAP_SKIP"] = old_skip
+            os.environ["PROCYON_ANALYSIS_SKIP"] = old_skip
 
 
 async def test_skip_dashboard():
-    """The [x] skip control: the TextPrompt sets a normalized EPSILONERIDANI_ROADMAP_SKIP, updates the
+    """The [x] skip control: the TextPrompt sets a normalized PROCYON_ANALYSIS_SKIP, updates the
     survey row immediately, and persists the user-chosen skip to prefs."""
-    cfgdir = tempfile.mkdtemp(prefix="epsiloneridani-prefs-skip-")
+    cfgdir = tempfile.mkdtemp(prefix="procyon-prefs-skip-")
     old_xdg = os.environ.get("XDG_CONFIG_HOME")
-    old_skip = os.environ.pop("EPSILONERIDANI_ROADMAP_SKIP", None)
+    old_skip = os.environ.pop("PROCYON_ANALYSIS_SKIP", None)
     os.environ["XDG_CONFIG_HOME"] = cfgdir
     try:
         cfg = SimpleNamespace(logdir=Path("/tmp/x"), home=Path(cfgdir), state=Path(cfgdir) / "state")
@@ -438,16 +438,16 @@ async def test_skip_dashboard():
             app._apply_skip("topology, algebra,, topology")  # exercise the apply path directly
             await pilot.pause(0.05)
         check(
-            "skip env normalized (deduped, sorted)", os.environ.get("EPSILONERIDANI_ROADMAP_SKIP") == "algebra,topology"
+            "skip env normalized (deduped, sorted)", os.environ.get("PROCYON_ANALYSIS_SKIP") == "algebra,topology"
         )
-        check("roadmap row skip updated immediately", app.sv.roadmap_skip == ["algebra", "topology"])
+        check("analysis row skip updated immediately", app.sv.analysis_skip == ["algebra", "topology"])
         saved = json.loads(tc._prefs_path(cfg).read_text())
-        check("prefs persisted user-chosen skip", saved.get("roadmap_skip") == "algebra,topology")
+        check("prefs persisted user-chosen skip", saved.get("analysis_skip") == "algebra,topology")
     finally:
-        os.environ.pop("EPSILONERIDANI_ROADMAP_SKIP", None)
+        os.environ.pop("PROCYON_ANALYSIS_SKIP", None)
         os.environ["XDG_CONFIG_HOME"] = _CFGDIR if old_xdg is None else old_xdg
         if old_skip is not None:
-            os.environ["EPSILONERIDANI_ROADMAP_SKIP"] = old_skip
+            os.environ["PROCYON_ANALYSIS_SKIP"] = old_skip
 
 
 async def test_persistent_workers_view():
@@ -485,10 +485,10 @@ def test_dashboard_migrates_host_pref():
     """The sandbox pref key was renamed host -> bubble when the default flipped to host. An old prefs
     file (only the `host` key) must migrate as bubble = not host, so a user who was reviewing untrusted
     PRs in bubble (host=false) is NOT silently un-sandboxed on upgrade. A present `bubble` key wins."""
-    cfgdir = tempfile.mkdtemp(prefix="epsiloneridani-prefs-mig-")
+    cfgdir = tempfile.mkdtemp(prefix="procyon-prefs-mig-")
     old_xdg = os.environ.get("XDG_CONFIG_HOME")
-    old_only = os.environ.pop("EPSILONERIDANI_ROADMAP_ONLY", None)
-    old_skip = os.environ.pop("EPSILONERIDANI_ROADMAP_SKIP", None)
+    old_only = os.environ.pop("PROCYON_ANALYSIS_ONLY", None)
+    old_skip = os.environ.pop("PROCYON_ANALYSIS_SKIP", None)
     os.environ["XDG_CONFIG_HOME"] = cfgdir
     try:
         cfg = SimpleNamespace(home=Path(cfgdir), state=Path(cfgdir) / "state", logdir=Path("/tmp/x"))
@@ -501,22 +501,22 @@ def test_dashboard_migrates_host_pref():
         tc.save_dashboard_prefs(cfg, {"model": "auto"})  # neither key -> new host default
         check("no sandbox pref defaults to host", tc._dashboard_app(cfg, loader=loader).bubble is False)
     finally:
-        os.environ.pop("EPSILONERIDANI_ROADMAP_ONLY", None)
-        os.environ.pop("EPSILONERIDANI_ROADMAP_SKIP", None)
+        os.environ.pop("PROCYON_ANALYSIS_ONLY", None)
+        os.environ.pop("PROCYON_ANALYSIS_SKIP", None)
         os.environ["XDG_CONFIG_HOME"] = _CFGDIR if old_xdg is None else old_xdg
         if old_only is not None:
-            os.environ["EPSILONERIDANI_ROADMAP_ONLY"] = old_only
+            os.environ["PROCYON_ANALYSIS_ONLY"] = old_only
         if old_skip is not None:
-            os.environ["EPSILONERIDANI_ROADMAP_SKIP"] = old_skip
+            os.environ["PROCYON_ANALYSIS_SKIP"] = old_skip
 
 
 async def test_update_notice():
     """A newer release found by the background PyPI check shows in the header (the check is stubbed:
     no network)."""
-    import epsiloneridani_worker.update_check as uc
+    import procyon_worker.update_check as uc
 
     real = uc.update_available
-    uc.update_available = lambda cache: uc.UpdateInfo("0.16.0", "0.17.0", "pip install -U epsiloneridani")
+    uc.update_available = lambda cache: uc.UpdateInfo("0.16.0", "0.17.0", "pip install -U procyon")
     try:
         app = tc._dashboard_app(CFG, loader=loader)
         async with app.run_test() as pilot:
@@ -541,7 +541,7 @@ async def run_all():
     test_random_default()
     test_skip_edge_cases()
     test_launch_cmd_skip_tristate()
-    test_roadmap_skip_parse()
+    test_analysis_skip_parse()
     test_bare_cli_ignores_prefs()
     test_dashboard_uses_saved_pref()
     test_dashboard_migrates_host_pref()

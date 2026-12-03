@@ -16,7 +16,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-import epsiloneridani_worker as tc
+import procyon_worker as tc
 
 fails = 0
 
@@ -30,7 +30,7 @@ def check(name, got, want):
 
 def abort_reason(errors):
     """run_round's message when the opening survey could not read GitHub."""
-    sv = tc.Survey(worker_id="test", roadmap_only="auto", roadmap_skip=[])
+    sv = tc.Survey(worker_id="test", analysis_only="auto", analysis_skip=[])
     sv.github_failed = True
     sv.errors = list(errors)
     original = tc.work_units.survey

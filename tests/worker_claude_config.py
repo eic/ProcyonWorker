@@ -16,7 +16,7 @@ Pinned here:
   3. An existing worker home is migrated — a symlink WE created into the operator's dir is removed —
      while anything the operator put there by hand (a real file, a symlink elsewhere) survives, and a
      settings.json already written is not overwritten.
-  4. $EPSILONERIDANI_INHERIT_CLAUDE_CONFIG=1 restores the old wholesale mirroring.
+  4. $PROCYON_INHERIT_CLAUDE_CONFIG=1 restores the old wholesale mirroring.
 
 Exit 0 = all assertions hold; 1 = a mismatch.
 """
@@ -30,7 +30,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 sys.path.insert(0, str(REPO))
-import epsiloneridani_worker as tc
+import procyon_worker as tc
 
 seed = tc.agents.seed_worker_claude_config
 fails = 0
@@ -117,11 +117,11 @@ def main():
             iso5 = root / f"iso5-{label.replace(' ', '-')}" / ".claude"
             iso5.mkdir(parents=True)
             prepare(iso5)
-            os.environ["EPSILONERIDANI_INHERIT_CLAUDE_CONFIG"] = "1"
+            os.environ["PROCYON_INHERIT_CLAUDE_CONFIG"] = "1"
             try:
                 seed(real, iso5)
             finally:
-                del os.environ["EPSILONERIDANI_INHERIT_CLAUDE_CONFIG"]
+                del os.environ["PROCYON_INHERIT_CLAUDE_CONFIG"]
             check(f"opt-in ({label}) restores the CLAUDE.md symlink", (iso5 / "CLAUDE.md").is_symlink())
             check(f"opt-in ({label}) restores the skills symlink", (iso5 / "skills").is_symlink())
             check(f"opt-in ({label}) restores the settings symlink", (iso5 / "settings.json").is_symlink())
@@ -132,11 +132,11 @@ def main():
         iso6.mkdir(parents=True)
         seed(real, iso6)
         (iso6 / "settings.json").write_text(json.dumps({"effortLevel": "low"}))
-        os.environ["EPSILONERIDANI_INHERIT_CLAUDE_CONFIG"] = "1"
+        os.environ["PROCYON_INHERIT_CLAUDE_CONFIG"] = "1"
         try:
             seed(real, iso6)
         finally:
-            del os.environ["EPSILONERIDANI_INHERIT_CLAUDE_CONFIG"]
+            del os.environ["PROCYON_INHERIT_CLAUDE_CONFIG"]
         check(
             "opt-in keeps an edited settings.json rather than discarding it",
             json.loads((iso6 / "settings.json").read_text()) == {"effortLevel": "low"},
@@ -151,7 +151,7 @@ def main():
         iso7.mkdir(parents=True)
         for item in ("skills", "settings.json", "CLAUDE.md"):
             (iso7 / item).symlink_to(other / item)
-        (iso7 / ".epsiloneridani-creds-source").write_text(str(other))
+        (iso7 / ".procyon-creds-source").write_text(str(other))
         seed(real, iso7)
         check("a stale link into the ORIGINAL config dir is migrated", not (iso7 / "CLAUDE.md").is_symlink())
         check("its skills shelf is migrated too", not (iso7 / "skills").is_symlink())
@@ -161,7 +161,7 @@ def main():
         iso8.mkdir(parents=True)
         for item in ("skills", "settings.json", "CLAUDE.md"):
             (iso8 / item).symlink_to(real / item)
-        (iso8 / ".epsiloneridani-creds-source").write_text(str(real))
+        (iso8 / ".procyon-creds-source").write_text(str(real))
         seed(None, iso8)  # what a loop child of an old parent calls
         check("a loop child migrates from the recorded source alone", not (iso8 / "CLAUDE.md").is_symlink())
         check("and gets the worker settings", (iso8 / "settings.json").is_file())

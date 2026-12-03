@@ -19,7 +19,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-import epsiloneridani_worker as tc
+import procyon_worker as tc
 
 HEAD = "a7952da7d6c21accf63db1163faa24a04c0c57e8"
 OLD = "0000000000000000000000000000000000000000"
@@ -71,7 +71,7 @@ check(
 )
 
 # --- waiting: blocking without findings — every rubric errored or never ran ---------------------
-# The eic/EpsilonEridani#169 shape: one provider outage errored every rubric at this head, three
+# The eic/Procyon#169 shape: one provider outage errored every rubric at this head, three
 # fixer rounds found nothing to fix (no findings exist), and the per-head budget burnt to 3/3.
 check(
     "all rubrics errored at head -> waiting (awaiting re-review), not actionable",

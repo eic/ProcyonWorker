@@ -18,25 +18,25 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-root = Path(tempfile.mkdtemp(prefix="epsiloneridani-drain-test-"))
-for key in ("EPSILONERIDANI_CONFIG_HOME", "EPSILONERIDANI_WORKERS_CONFIG", "EPSILONERIDANI_WORKERS_STATE_DIR"):
+root = Path(tempfile.mkdtemp(prefix="procyon-drain-test-"))
+for key in ("PROCYON_CONFIG_HOME", "PROCYON_WORKERS_CONFIG", "PROCYON_WORKERS_STATE_DIR"):
     os.environ.pop(key, None)
 os.environ["XDG_CONFIG_HOME"] = str(root / "config")
 os.environ["XDG_STATE_HOME"] = str(root / "state")
-os.environ["EPSILONERIDANI_RUNTIME_DIR"] = str(root / "run")
+os.environ["PROCYON_RUNTIME_DIR"] = str(root / "run")
 # A graceful restart a worker never honours is forced after this; the stand-in "rounds" take 1s.
-os.environ["EPSILONERIDANI_GRACEFUL_RESTART_TIMEOUT"] = "4"
+os.environ["PROCYON_GRACEFUL_RESTART_TIMEOUT"] = "4"
 # Stands in for `work --loop`: run until a drain is requested, then take a moment to "finish the round
 # in flight" before exiting 0, as the real loop does. If the manager killed it instead, the runner would
 # record the stop ("stopped") rather than the clean exit ("exited").
 # It logs how each run ended, beside its status file: "graceful" after finishing its round, "killed"
 # when it was stopped, which tells a graceful restart from a kill.
-os.environ["EPSILONERIDANI_MANAGER_TEST_COMMAND"] = shlex.join(
+os.environ["PROCYON_MANAGER_TEST_COMMAND"] = shlex.join(
     [
         sys.executable,
         "-c",
         "import os, pathlib, signal, sys, time\n"
-        "status = pathlib.Path(os.environ['EPSILONERIDANI_RUNTIME_STATUS'])\n"
+        "status = pathlib.Path(os.environ['PROCYON_RUNTIME_STATUS'])\n"
         "def note(event):\n"
         "    with open(status.with_suffix('.events'), 'a') as out: out.write(event + '\\n')\n"
         "def killed(*_):\n"
@@ -51,9 +51,9 @@ os.environ["EPSILONERIDANI_MANAGER_TEST_COMMAND"] = shlex.join(
     ]
 )
 
-import epsiloneridani_worker.loop as loop  # noqa: E402
-import epsiloneridani_worker.runtime_status as rs  # noqa: E402
-import epsiloneridani_worker.worker_manager as wm  # noqa: E402
+import procyon_worker.loop as loop  # noqa: E402
+import procyon_worker.runtime_status as rs  # noqa: E402
+import procyon_worker.worker_manager as wm  # noqa: E402
 
 fails = 0
 
@@ -140,7 +140,7 @@ try:
     os.environ.pop(rs.STATUS_ENV, None)
 
     # --- argument checks ----------------------------------------------------------------------------
-    config = root / "config" / "epsiloneridani" / "workers.toml"
+    config = root / "config" / "procyon" / "workers.toml"
     config.parent.mkdir(parents=True)
     config.write_text(
         'version = 1\n\n[[workers]]\nid = "w1"\n\n[[workers]]\nid = "w2"\nrestart = "on-failure"\n\n'
@@ -165,7 +165,7 @@ try:
             [
                 sys.executable,
                 "-m",
-                "epsiloneridani_worker",
+                "procyon_worker",
                 "workers",
                 "--config",
                 str(config),
@@ -305,7 +305,7 @@ try:
     )
     config.write_text(
         config.read_text()
-        + '\n[[workers]]\nid = "racer"\n\n[workers.env]\nEPSILONERIDANI_TEST_RUNNER_STARTUP_DELAY = "2"\n'
+        + '\n[[workers]]\nid = "racer"\n\n[workers.env]\nPROCYON_TEST_RUNNER_STARTUP_DELAY = "2"\n'
     )
     check("a slowly starting worker comes up", bool(wait_for(lambda: events("racer"))), True)
     first = wrapper("racer")

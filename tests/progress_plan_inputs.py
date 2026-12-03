@@ -6,7 +6,7 @@ commit the checkout's `origin/docgen` does not reach (one stale copy read as "no
 default of 10 merged PRs per area was more than any area had. This pins:
 
   1. the round fetches exactly `origin/docgen` into the checkout, before `plan`;
-  2. `plan` gets `--min-prs` from PROGRESS_MIN_PRS (default 5, $EPSILONERIDANI_PROGRESS_MIN_PRS);
+  2. `plan` gets `--min-prs` from PROGRESS_MIN_PRS (default 5, $PROCYON_PROGRESS_MIN_PRS);
   3. a failed docgen fetch is logged and `plan` still decides with what is there.
 
 Exit 0 = all assertions hold; 1 = a mismatch.
@@ -22,7 +22,7 @@ from types import SimpleNamespace
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-import epsiloneridani_worker as tc
+import procyon_worker as tc
 
 wu = tc.work_units
 fails = 0
@@ -36,7 +36,7 @@ def check(name, ok, detail=""):
 
 def drive(docgen_rc=0):
     state = Path(tempfile.mkdtemp(prefix="progress-plan-"))
-    (state / "progress" / "roadmap" / ".git").mkdir(parents=True)
+    (state / "progress" / "analysis" / ".git").mkdir(parents=True)
     calls, logs = [], []
 
     def fake_run(cmd, **kw):
@@ -65,17 +65,17 @@ def drive(docgen_rc=0):
 def min_prs_in_fresh_interpreter(value):
     """PROGRESS_MIN_PRS as a fresh import sees it, with the variable unset (None) or set: the
     constant is read at import, so only a new interpreter tests the default deterministically."""
-    env = {k: v for k, v in os.environ.items() if k != "EPSILONERIDANI_PROGRESS_MIN_PRS"}
+    env = {k: v for k, v in os.environ.items() if k != "PROCYON_PROGRESS_MIN_PRS"}
     if value is not None:
-        env["EPSILONERIDANI_PROGRESS_MIN_PRS"] = value
-    code = f"import sys; sys.path.insert(0, {str(REPO)!r}); from epsiloneridani_worker import constants as c; print(c.PROGRESS_MIN_PRS)"
+        env["PROCYON_PROGRESS_MIN_PRS"] = value
+    code = f"import sys; sys.path.insert(0, {str(REPO)!r}); from procyon_worker import constants as c; print(c.PROGRESS_MIN_PRS)"
     r = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
     return r.stdout.strip()
 
 
 def drive_timeout():
     state = Path(tempfile.mkdtemp(prefix="progress-plan-"))
-    (state / "progress" / "roadmap" / ".git").mkdir(parents=True)
+    (state / "progress" / "analysis" / ".git").mkdir(parents=True)
     calls, logs = [], []
 
     def fake_run(cmd, **kw):

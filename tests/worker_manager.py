@@ -16,35 +16,35 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
-root = Path(tempfile.mkdtemp(prefix="epsiloneridani-workers-test-"))
+root = Path(tempfile.mkdtemp(prefix="procyon-workers-test-"))
 for key in (
-    "EPSILONERIDANI_CONFIG_HOME",
-    "EPSILONERIDANI_WORKERS_CONFIG",
-    "EPSILONERIDANI_WORKERS_STATE_DIR",
-    "EPSILONERIDANI_RUNTIME_DIR",
+    "PROCYON_CONFIG_HOME",
+    "PROCYON_WORKERS_CONFIG",
+    "PROCYON_WORKERS_STATE_DIR",
+    "PROCYON_RUNTIME_DIR",
 ):
     os.environ.pop(key, None)
 os.environ["XDG_CONFIG_HOME"] = str(root / "config")
 os.environ["XDG_STATE_HOME"] = str(root / "state")
-os.environ["EPSILONERIDANI_RUNTIME_DIR"] = str(root / "run")
+os.environ["PROCYON_RUNTIME_DIR"] = str(root / "run")
 # Stands in for `work --loop`: runs until its runner goes away, or until asked to drain, when it exits
 # between "rounds" as the real loop does. A changed definition restarts a worker through that drain.
-os.environ["EPSILONERIDANI_MANAGER_TEST_COMMAND"] = shlex.join(
+os.environ["PROCYON_MANAGER_TEST_COMMAND"] = shlex.join(
     [
         sys.executable,
         "-c",
         "import os, pathlib, select\n"
-        "fd = int(os.environ['EPSILONERIDANI_PARENT_PIPE_FD'])\n"
-        "marker = pathlib.Path(os.environ['EPSILONERIDANI_RUNTIME_STATUS']).with_suffix('.drain')\n"
+        "fd = int(os.environ['PROCYON_PARENT_PIPE_FD'])\n"
+        "marker = pathlib.Path(os.environ['PROCYON_RUNTIME_STATUS']).with_suffix('.drain')\n"
         "while not marker.exists() and not select.select([fd], [], [], 0.05)[0]:\n"
         "    pass\n",
     ]
 )
 
-import epsiloneridani_worker.paths as worker_paths
-import epsiloneridani_worker.worker_manager as wm
-from epsiloneridani_worker.cli import build_parser
-from epsiloneridani_worker.runtime_status import report_failure, report_runtime
+import procyon_worker.paths as worker_paths
+import procyon_worker.worker_manager as wm
+from procyon_worker.cli import build_parser
+from procyon_worker.runtime_status import report_failure, report_runtime
 
 
 def wait_for(predicate, timeout=10):
@@ -62,7 +62,7 @@ def start_manager(config):
         [
             sys.executable,
             "-m",
-            "epsiloneridani_worker",
+            "procyon_worker",
             "workers",
             "--config",
             str(config),
@@ -83,7 +83,7 @@ assert config.is_relative_to(root), f"test configuration escaped its temporary r
 specs = [
     wm.WorkerSpec(id="worker1"),
     wm.WorkerSpec(id="worker2", agent="codex", only=("review",)),
-    wm.WorkerSpec(id="worker3", only=("roadmap",), roadmap_only="RepresentationTheory"),
+    wm.WorkerSpec(id="worker3", only=("analysis",), analysis_only="RepresentationTheory"),
 ]
 manager = None
 try:
@@ -106,25 +106,25 @@ try:
     assert disabled.enabled is False and disabled.env == with_env[-1].env, "disable keeps the env table"
     wm.save_worker_specs(config, specs)
 
-    # Bare `epsiloneridani workers` is the documented shorthand for `workers status`.
+    # Bare `procyon workers` is the documented shorthand for `workers status`.
     bare_workers = build_parser().parse_args(["workers"])
     assert bare_workers.workers_action is None
     assert bare_workers.json is False and bare_workers.watch is False
 
     runtime_probe = root / "runtime-probe.json"
-    os.environ["EPSILONERIDANI_RUNTIME_STATUS"] = str(runtime_probe)
+    os.environ["PROCYON_RUNTIME_STATUS"] = str(runtime_probe)
     report_runtime("waiting-quota", detail="test", next_action_at=123)
     assert wm.read_json(runtime_probe)["state"] == "waiting-quota"
     report_failure("claude agent: API Error 529 Overloaded", code=1, log_file="/tmp/agent.log")
     failure = wm.read_json(runtime_probe)
     assert failure["failure_reason"] == "claude agent: API Error 529 Overloaded"
     assert failure["failure_code"] == 1 and failure["failure_log"] == "/tmp/agent.log"
-    os.environ.pop("EPSILONERIDANI_RUNTIME_STATUS")
+    os.environ.pop("PROCYON_RUNTIME_STATUS")
 
     # Legacy command import produces the same semantic settings without retaining shell syntax.
     legacy = root / "workers.conf"
     legacy.write_text(
-        "./epsiloneridani work --loop --worker-id worker2 --agent codex --only rebase,review --ignore-quota --auto-refresh\n"
+        "./procyon work --loop --worker-id worker2 --agent codex --only rebase,review --ignore-quota --auto-refresh\n"
     )
     imported = wm.parse_legacy_config(legacy)
     assert imported[0].id == "worker2"
@@ -136,13 +136,13 @@ try:
     maximal = wm.WorkerSpec(
         id="maximal",
         agent="codex",
-        only=("roadmap", "review"),
+        only=("analysis", "review"),
         sandbox="bubble",
         ignore_quota=True,
         auto_refresh=True,
-        roadmap_only="RepresentationTheory",
-        roadmap_skip=("Algebra",),
-        roadmap_extra_identities=("Maintainer",),
+        analysis_only="RepresentationTheory",
+        analysis_skip=("Algebra",),
+        analysis_extra_identities=("Maintainer",),
         respect_claims=False,
         source="https://example.invalid/source",
         author_model="gpt-5",
@@ -187,11 +187,11 @@ try:
         ({"env": {"A=B": "x"}}, "name containing ="),
         ({"env": {" A": "x"}}, "name with whitespace"),
         ({"env": {"1A": "x"}}, "name starting with a digit"),
-        ({"env": {"EPSILONERIDANI_MANAGED": "0"}}, "manager-owned variable"),
-        ({"env": {"EPSILONERIDANI_PARENT_PIPE_FD": "3"}}, "manager-owned variable"),
+        ({"env": {"PROCYON_MANAGED": "0"}}, "manager-owned variable"),
+        ({"env": {"PROCYON_PARENT_PIPE_FD": "3"}}, "manager-owned variable"),
         # Presetting the isolation sentinel would make isolate_home() return early and leave the
         # worker on the operator's own credentials.
-        ({"env": {"EPSILONERIDANI_DATA_HOME": "/tmp/whatever"}}, "credential-isolation sentinel"),
+        ({"env": {"PROCYON_DATA_HOME": "/tmp/whatever"}}, "credential-isolation sentinel"),
         # TOML accepts a literal NUL escape; execve does not, so a NUL must fail as configuration rather than as an
         # unexplained restart loop at launch.
         ({"env": {"LAKE_ARTIFACT_CACHE": "1\0"}}, "NUL in a value"),
@@ -223,9 +223,9 @@ try:
     # Human status is a scan-friendly block, with URLs and provider quota details on separate lines.
     legacy_log = root / "legacy-worker.log"
     legacy_log.write_text(
-        "2026-07-30 06:24:55 epsiloneridani: agent-claude: exited 1; last lines of agent.log:\n"
+        "2026-07-30 06:24:55 procyon: agent-claude: exited 1; last lines of agent.log:\n"
         "    API Error: 529 Overloaded. This is a temporary server-side issue.\n"
-        "2026-07-30 06:24:56 epsiloneridani: round rc=1; no-progress streak=5 — backing off 900s\n"
+        "2026-07-30 06:24:56 procyon: round rc=1; no-progress streak=5 — backing off 900s\n"
     )
     human_status = "\n".join(
         wm._worker_status_lines(
@@ -245,7 +245,7 @@ try:
                     "actual": "running",
                     "agent": "codex",
                     "phase": "review",
-                    "target": "PR #1441  https://github.com/eic/EpsilonEridani/pull/1441",
+                    "target": "PR #1441  https://github.com/eic/Procyon/pull/1441",
                     "spec": {
                         "id": "worker2",
                         "enabled": True,
@@ -259,16 +259,16 @@ try:
                     "id": "worker3",
                     "desired": "running",
                     "actual": "backoff",
-                    "only": ["roadmap", "fix", "fix-ci"],
+                    "only": ["analysis", "fix", "fix-ci"],
                     "spec": {
                         "id": "worker3",
                         "enabled": True,
                         "agent": "claude",
-                        "only": ["roadmap", "fix", "fix-ci"],
+                        "only": ["analysis", "fix", "fix-ci"],
                         "sandbox": "bubble",
-                        "roadmap_only": "RepresentationTheory",
-                        "roadmap_skip": ["Algebra"],
-                        "roadmap_extra_identities": ["maintainer"],
+                        "analysis_only": "RepresentationTheory",
+                        "analysis_skip": ["Algebra"],
+                        "analysis_extra_identities": ["maintainer"],
                         "respect_claims": False,
                         "source": "https://example.invalid/source",
                         "author_model": "claude-opus-5",
@@ -292,10 +292,10 @@ try:
 config:  /tmp/workers.toml
 
 worker1 — waiting for quota
-  phases:   rebase, review, fix-ci, fix, bump, progress, roadmap, lint-repair
+  phases:   rebase, review, fix-ci, fix, bump, progress, analysis, lint-repair
   agent:    auto · host sandbox
   pacing:   normal
-  roadmap:  auto (random each round)
+  analysis:  auto (random each round)
   warning:  shares its Claude login with worker3
             a renewal by one revokes the access token the others hold, ending
             their in-flight rounds; give each Claude worker its own
@@ -310,15 +310,15 @@ worker2 — running
   pacing:   ignored (--ignore-quota; hard limits still apply)
   work:     review
             PR #1441
-            https://github.com/eic/EpsilonEridani/pull/1441
+            https://github.com/eic/Procyon/pull/1441
   activity: —
   runtime:  codex
 
 worker3 — backing off
-  phases:   roadmap, fix, fix-ci
+  phases:   analysis, fix, fix-ci
   agent:    claude · bubble sandbox
   pacing:   normal · curve 50%@1h
-  roadmap:  RepresentationTheory
+  analysis:  RepresentationTheory
             skip: Algebra
             also treat as self: maintainer
             claims: ignored
@@ -334,12 +334,12 @@ worker3 — backing off
   activity: —
   reason:   claude agent: API Error: 529 Overloaded. This is a temporary
             server-side issue.
-  logs:     epsiloneridani workers logs worker3"""
+  logs:     procyon workers logs worker3"""
     ), human_status
     assert max(map(len, human_status.splitlines())) <= 80
 
     if sys.platform != "darwin":
-        assert wm._service_path() == root / "config" / "systemd" / "user" / "epsiloneridani-workers.service"
+        assert wm._service_path() == root / "config" / "systemd" / "user" / "procyon-workers.service"
         ca_bundle = root / "ca-bundle.pem"
         ca_bundle.write_text("test CA bundle")
         saved_candidates = worker_paths._ssl_cert_candidates
@@ -481,7 +481,7 @@ worker3 — backing off
     runner_env = worker_paths.self_env()
     # Write the value to a temporary file and rename it into place: `probe.exists()` must not become
     # true between creating the file and writing its contents, or this reads an empty string.
-    runner_env["EPSILONERIDANI_MANAGER_TEST_COMMAND"] = shlex.join(
+    runner_env["PROCYON_MANAGER_TEST_COMMAND"] = shlex.join(
         [
             sys.executable,
             "-c",
@@ -530,11 +530,11 @@ finally:
         except subprocess.TimeoutExpired:
             manager.terminate()
             manager.wait(5)
-    for state_file in (root / "state" / "epsiloneridani" / "workers").glob("*.json"):
+    for state_file in (root / "state" / "procyon" / "workers").glob("*.json"):
         wm._stop_runner(state_file.stem)
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
-        ids = [path.stem for path in (root / "state" / "epsiloneridani" / "workers").glob("*.json")]
+        ids = [path.stem for path in (root / "state" / "procyon" / "workers").glob("*.json")]
         if not any(wm.runner_status(wid).get("alive") for wid in ids):
             break
         time.sleep(0.05)

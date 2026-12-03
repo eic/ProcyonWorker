@@ -11,7 +11,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 sys.path.insert(0, str(REPO))
-import epsiloneridani_worker as tc
+import procyon_worker as tc
 
 fails = 0
 
@@ -31,7 +31,7 @@ def rejects(name, args, only, needle):
         check(name, False)
 
 
-tmp = Path(tempfile.mkdtemp(prefix="epsiloneridani-source-"))
+tmp = Path(tempfile.mkdtemp(prefix="procyon-source-"))
 source = tmp / "material"
 source.mkdir()
 subprocess.run(["git", "init", "-q", "-b", "main", str(source)], check=True)
@@ -52,44 +52,44 @@ subprocess.run(
     check=True,
 )
 args = types.SimpleNamespace(source=str(source))
-old_area = os.environ.pop("EPSILONERIDANI_ROADMAP_ONLY", None)
+old_area = os.environ.pop("PROCYON_ANALYSIS_ONLY", None)
 try:
     check(
-        "omitted source needs no roadmap restrictions",
+        "omitted source needs no analysis restrictions",
         tc.resolve_source(types.SimpleNamespace(source=None), []) is None,
     )
-    rejects("non-roadmap goal is rejected", args, ["review"], "roadmap' phase")
+    rejects("non-analysis goal is rejected", args, ["review"], "analysis' phase")
 
-    rejects("unpinned roadmap is rejected", args, ["roadmap"], "single roadmap area")
-    rejects("unpinned full cascade is rejected", args, [], "single roadmap area")
-    os.environ["EPSILONERIDANI_ROADMAP_ONLY"] = ""
-    rejects("all-roadmaps selection is rejected", args, ["roadmap"], "single roadmap area")
-    os.environ["EPSILONERIDANI_ROADMAP_ONLY"] = "any"
-    rejects("explicit any selection is rejected", args, ["roadmap"], "single roadmap area")
+    rejects("unpinned analysis is rejected", args, ["analysis"], "single analysis area")
+    rejects("unpinned full cascade is rejected", args, [], "single analysis area")
+    os.environ["PROCYON_ANALYSIS_ONLY"] = ""
+    rejects("all-analyses selection is rejected", args, ["analysis"], "single analysis area")
+    os.environ["PROCYON_ANALYSIS_ONLY"] = "any"
+    rejects("explicit any selection is rejected", args, ["analysis"], "single analysis area")
 
-    os.environ["EPSILONERIDANI_ROADMAP_ONLY"] = "Topology"
-    resolved = tc.resolve_source(args, ["roadmap"])
+    os.environ["PROCYON_ANALYSIS_ONLY"] = "Topology"
+    resolved = tc.resolve_source(args, ["analysis"])
     check(
-        "pinned roadmap resolves source absolutely", resolved == str(source.resolve()) and Path(resolved).is_absolute()
+        "pinned analysis resolves source absolutely", resolved == str(source.resolve()) and Path(resolved).is_absolute()
     )
     check("pinned full cascade accepts source", tc.resolve_source(args, []) == str(source.resolve()))
     check(
         "pinned mixed phases accept source",
-        tc.resolve_source(args, ["review", "roadmap"]) == str(source.resolve()),
+        tc.resolve_source(args, ["review", "analysis"]) == str(source.resolve()),
     )
     check(
         "effective cascade with another phase skipped accepts source",
         tc.resolve_source(args, tc.resolve_tasks([], ["review"])) == str(source.resolve()),
     )
     rejects(
-        "effective cascade with roadmap skipped rejects source",
+        "effective cascade with analysis skipped rejects source",
         args,
-        tc.resolve_tasks([], ["roadmap"]),
-        "roadmap' phase",
+        tc.resolve_tasks([], ["analysis"]),
+        "analysis' phase",
     )
     check(
         "Git repository URL is accepted",
-        tc.resolve_source(types.SimpleNamespace(source="https://github.com/example/library.git"), ["roadmap"])
+        tc.resolve_source(types.SimpleNamespace(source="https://github.com/example/library.git"), ["analysis"])
         == "https://github.com/example/library.git",
     )
     check("file Git URL is accepted", tc.is_git_url(f"file://{source}"))
@@ -100,13 +100,13 @@ try:
     rejects(
         "local file is rejected (source paths are directories)",
         types.SimpleNamespace(source=str(local_file)),
-        ["roadmap"],
+        ["analysis"],
         "must name a directory",
     )
     rejects(
         "missing source path is rejected",
         types.SimpleNamespace(source=str(tmp / "missing")),
-        ["roadmap"],
+        ["analysis"],
         "neither a Git repository URL nor an existing Git repository directory",
     )
     not_git = tmp / "not-git"
@@ -114,12 +114,12 @@ try:
     rejects(
         "non-Git local directory is rejected",
         types.SimpleNamespace(source=str(not_git)),
-        ["roadmap"],
+        ["analysis"],
         "is not a Git repository",
     )
 
     parsed = tc.build_parser().parse_args(
-        ["work", "--only", "roadmap", "--roadmap-only", "Topology", "--source", str(source)]
+        ["work", "--only", "analysis", "--analysis-only", "Topology", "--source", str(source)]
     )
     check("work parser accepts --source", parsed.source == str(source))
     parsed_child = tc.build_parser().parse_args(["_round", "--source", str(source)])
@@ -164,7 +164,7 @@ try:
 
     tc.loop.run_round_subprocess = capture_round
     loop_args = types.SimpleNamespace(ignore_quota=False, bubble=True, quota_cmd=None, source=str(source.resolve()))
-    rc = tc.loop.cmd_loop(loop_args, types.SimpleNamespace(wid="worker1"), only=["roadmap"], agent="deepseek")
+    rc = tc.loop.cmd_loop(loop_args, types.SimpleNamespace(wid="worker1"), only=["analysis"], agent="deepseek")
     tc.loop.github_budget = old_budget
     tc.loop.run_round_subprocess = old_run
     tail = captured.get("tail", [])
@@ -172,8 +172,8 @@ try:
     check("loop forwards source to child", tail[-2:] == ["--source", str(source.resolve())])
 finally:
     if old_area is None:
-        os.environ.pop("EPSILONERIDANI_ROADMAP_ONLY", None)
+        os.environ.pop("PROCYON_ANALYSIS_ONLY", None)
     else:
-        os.environ["EPSILONERIDANI_ROADMAP_ONLY"] = old_area
+        os.environ["PROCYON_ANALYSIS_ONLY"] = old_area
 
 raise SystemExit(bool(fails))

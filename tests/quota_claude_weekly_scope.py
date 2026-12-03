@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""$EPSILONERIDANI_CLAUDE_WEEKLY_SCOPE: some accounts carry a model-scoped weekly budget (the usage
+"""$PROCYON_CLAUDE_WEEKLY_SCOPE: some accounts carry a model-scoped weekly budget (the usage
 endpoint's `weekly_scoped` entry, e.g. `scope.model.display_name = "Fable"`) on top of the overall weekly.
 A worker authoring on that model should pace on its own budget: paced on the overall weekly, it is held
 by spend on the other models while its own budget sits unused.
@@ -25,7 +25,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-import epsiloneridani_worker as tc
+import procyon_worker as tc
 
 fails = 0
 
@@ -37,11 +37,11 @@ def check(name, got, want):
     fails += not ok
 
 
-os.environ["EPSILONERIDANI_PACE"] = "0:0,100:100"  # identity curve: budget == elapsed%
+os.environ["PROCYON_PACE"] = "0:0,100:100"  # identity curve: budget == elapsed%
 for var in (
-    "EPSILONERIDANI_CLAUDE_WEEKLY_SCOPE",
-    "EPSILONERIDANI_CLAUDE_NO_WEEKLY_CAP",
-    "EPSILONERIDANI_AUTHORING_CLAUDE_MODEL",
+    "PROCYON_CLAUDE_WEEKLY_SCOPE",
+    "PROCYON_CLAUDE_NO_WEEKLY_CAP",
+    "PROCYON_AUTHORING_CLAUDE_MODEL",
 ):
     os.environ.pop(var, None)
 
@@ -90,20 +90,20 @@ check("unset: weekly reads the overall figure", weekly_used(p), [65.0])
 check("unset: over-pace overall weekly holds claude", p.available, False)
 
 # --- scope named: the scoped cap is the weekly window ---------------------------------------------
-os.environ["EPSILONERIDANI_CLAUDE_WEEKLY_SCOPE"] = "Fable"
+os.environ["PROCYON_CLAUDE_WEEKLY_SCOPE"] = "Fable"
 p = q._claude_from_payload(HELD)
 check("Fable: weekly reads the scoped figure", weekly_used(p), [28.0])
 check("Fable: the overall weekly no longer holds this worker", p.available, True)
 
-os.environ["EPSILONERIDANI_CLAUDE_WEEKLY_SCOPE"] = "  fable "
+os.environ["PROCYON_CLAUDE_WEEKLY_SCOPE"] = "  fable "
 check("matched case-insensitively, whitespace ignored", weekly_used(q._claude_from_payload(HELD)), [28.0])
 
 by_id = payload(65, 28)
 by_id["limits"][2]["scope"]["model"] = {"id": "claude-fable-5-1", "display_name": None}
-os.environ["EPSILONERIDANI_CLAUDE_WEEKLY_SCOPE"] = "claude-fable-5-1"
+os.environ["PROCYON_CLAUDE_WEEKLY_SCOPE"] = "claude-fable-5-1"
 check("matched by model id too", weekly_used(q._claude_from_payload(by_id)), [28.0])
 
-os.environ["EPSILONERIDANI_CLAUDE_WEEKLY_SCOPE"] = "Fable"
+os.environ["PROCYON_CLAUDE_WEEKLY_SCOPE"] = "Fable"
 p = q._claude_from_payload(payload(10, 70))
 check("Fable: an over-pace scoped cap holds, however low the overall", (weekly_used(p), p.available), ([70.0], False))
 
@@ -112,7 +112,7 @@ p = q._claude_from_payload(payload(10, 10, session=over_session))
 check("Fable: an over-pace session still holds", p.available, False)
 
 # --- a named scope the payload does not carry: fail closed, no flat fallback -----------------------
-os.environ["EPSILONERIDANI_CLAUDE_WEEKLY_SCOPE"] = "Nonexistent"
+os.environ["PROCYON_CLAUDE_WEEKLY_SCOPE"] = "Nonexistent"
 p = q._claude_from_payload(payload(10, 10))
 check(
     "unknown scope: weekly is absent, not the flat seven_day",
@@ -123,7 +123,7 @@ check("unknown scope: claude is held", p.available, False)
 
 no_limits = payload(10, 10)
 del no_limits["limits"]
-os.environ["EPSILONERIDANI_CLAUDE_WEEKLY_SCOPE"] = "Fable"
+os.environ["PROCYON_CLAUDE_WEEKLY_SCOPE"] = "Fable"
 p = q._claude_from_payload(no_limits)
 check(
     "no limits array: scope cannot be read, held",
@@ -132,14 +132,14 @@ check(
 )
 
 # --- the bootstrap opens the window the worker will spend ------------------------------------------
-os.environ.pop("EPSILONERIDANI_AUTHORING_CLAUDE_MODEL", None)
+os.environ.pop("PROCYON_AUTHORING_CLAUDE_MODEL", None)
 argv, _, _ = q._bootstrap_spec()
 check("bootstrap without an authoring model: a bare `claude -p` turn", (argv[-2], len(argv)), ("-p", 3))
-os.environ["EPSILONERIDANI_AUTHORING_CLAUDE_MODEL"] = "claude-fable-5-1"
+os.environ["PROCYON_AUTHORING_CLAUDE_MODEL"] = "claude-fable-5-1"
 argv, _, _ = q._bootstrap_spec()
 check("bootstrap with an authoring model runs on it", argv[-2:], ["--model", "claude-fable-5-1"])
 
-for var in ("EPSILONERIDANI_CLAUDE_WEEKLY_SCOPE", "EPSILONERIDANI_AUTHORING_CLAUDE_MODEL", "EPSILONERIDANI_PACE"):
+for var in ("PROCYON_CLAUDE_WEEKLY_SCOPE", "PROCYON_AUTHORING_CLAUDE_MODEL", "PROCYON_PACE"):
     os.environ.pop(var, None)
 
 print(f"\n{'PASS' if fails == 0 else f'FAIL ({fails})'}")

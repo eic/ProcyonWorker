@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """OAuth rotation contract: provider payloads, rotation safety, and atomic credential updates.
 
-The rotation core lives in `epsiloneridani_worker.oauth`, shared by the standalone refresher daemon and the
+The rotation core lives in `procyon_worker.oauth`, shared by the standalone refresher daemon and the
 pacer's own auto-refresh, so this exercises the module rather than the script.
 """
 
@@ -18,7 +18,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from epsiloneridani_worker import oauth  # noqa: E402
+from procyon_worker import oauth  # noqa: E402
 
 
 def jwt(exp):
@@ -269,7 +269,7 @@ with tempfile.TemporaryDirectory() as temporary:
     with patch.object(oauth.urllib.request, "urlopen", side_effect=lambda req, timeout: sent.append(req) or Reply()):
         oauth._post_json("https://example.test/claude", {"refresh_token": "r"})
     agent = sent[0].get_header("User-agent") or ""
-    check("the token request names this program as its User-Agent", agent.startswith("epsiloneridani-worker/"))
+    check("the token request names this program as its User-Agent", agent.startswith("procyon-worker/"))
     check("the token request does not fall back to urllib's agent", not agent.startswith("Python-urllib"))
 
     # Valid JSON of the wrong SHAPE. Nothing here writes these files, so a hand edit or a schema change

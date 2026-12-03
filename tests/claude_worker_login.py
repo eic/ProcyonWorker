@@ -17,8 +17,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-import epsiloneridani_worker as tc  # noqa: E402
-from epsiloneridani_worker import worker_manager as wm  # noqa: E402
+import procyon_worker as tc  # noqa: E402
+from procyon_worker import worker_manager as wm  # noqa: E402
 
 fails = 0
 
@@ -52,7 +52,7 @@ def dies(fn):
 
 
 # An operator's shell may export these; each case below sets exactly what it needs.
-for name in ("EPSILONERIDANI_AUTO_REFRESH", "EPSILONERIDANI_DATA_HOME", tc.agents.WORKER_CLAUDE_LOGIN_ENV):
+for name in ("PROCYON_AUTO_REFRESH", "PROCYON_DATA_HOME", tc.agents.WORKER_CLAUDE_LOGIN_ENV):
     os.environ.pop(name, None)
 
 # --- the workers.toml field --------------------------------------------------------------------------
@@ -85,14 +85,14 @@ try:
         os.environ["HOME"] = str(real)
         os.environ["CLAUDE_CONFIG_DIR"] = str(config_dir)
         for name in (
-            "EPSILONERIDANI_DATA_HOME",
+            "PROCYON_DATA_HOME",
             tc.agents.WORKER_CLAUDE_LOGIN_ENV,
             # The other redirects a previous isolation exported, which a fresh driver would not have.
             "CODEX_HOME",
-            "EPSILONERIDANI_KIRO_HOME",
-            "EPSILONERIDANI_KIRO_DATA_DIR",
-            "EPSILONERIDANI_KIRO_XDG_DATA_HOME",
-            "EPSILONERIDANI_KIRO_PROCESS_HOME",
+            "PROCYON_KIRO_HOME",
+            "PROCYON_KIRO_DATA_DIR",
+            "PROCYON_KIRO_XDG_DATA_HOME",
+            "PROCYON_KIRO_PROCESS_HOME",
         ):
             os.environ.pop(name, None)
 
@@ -105,7 +105,7 @@ try:
     stripped = dies(lambda: tc.use_worker_claude_login("w1", tmp / "access-only"))
     check("a login without a refresh token stops the worker", "no refresh token" in (stripped or ""), True)
     check("a refused login leaves $CLAUDE_CONFIG_DIR alone", os.environ["CLAUDE_CONFIG_DIR"], str(shared))
-    os.environ["EPSILONERIDANI_DATA_HOME"] = str(tmp / "already")
+    os.environ["PROCYON_DATA_HOME"] = str(tmp / "already")
     tc.use_worker_claude_login("w1", tmp / "nobody")  # must not raise: a round child inherits isolation
     check("a round child is left to its parent's isolation", os.environ["CLAUDE_CONFIG_DIR"], str(shared))
 
@@ -120,18 +120,18 @@ try:
     )
     check(
         "isolation records the worker's own login as its source",
-        (iso / ".epsiloneridani-creds-source").read_text(),
+        (iso / ".procyon-creds-source").read_text(),
         str(own),
     )
 
     # --- an existing worker moving from the shared login to its own -----------------------------------
     fresh_driver(shared)
     iso = tc.isolate_home(wids[1]) / ".claude"
-    check("a worker starts on the shared login", (iso / ".epsiloneridani-creds-source").read_text(), str(shared))
+    check("a worker starts on the shared login", (iso / ".procyon-creds-source").read_text(), str(shared))
     fresh_driver(shared)
     tc.use_worker_claude_login(wids[1], own)
     tc.isolate_home(wids[1])
-    check("naming its own login re-points the source", (iso / ".epsiloneridani-creds-source").read_text(), str(own))
+    check("naming its own login re-points the source", (iso / ".procyon-creds-source").read_text(), str(own))
     check(
         "...and re-seeds its copy",
         tc.quota._read_json_file(iso / ".credentials.json")["claudeAiOauth"]["accessToken"],
@@ -145,7 +145,7 @@ try:
     tc.isolate_home(wids[2])
     check(
         "an incidental change keeps the recorded source",
-        (iso / ".epsiloneridani-creds-source").read_text(),
+        (iso / ".procyon-creds-source").read_text(),
         str(shared),
     )
 
@@ -159,7 +159,7 @@ try:
     soon = {"expiresAt": int((time.time() + 600) * 1000)}
     later = {"expiresAt": int((time.time() + tc.quota.ROUND_TIMEOUT + 600) * 1000)}
     check("without --auto-refresh nothing is held back", quota._claude_token_too_short(soon), None)
-    os.environ["EPSILONERIDANI_AUTO_REFRESH"] = "1"
+    os.environ["PROCYON_AUTO_REFRESH"] = "1"
     held = quota._claude_token_too_short(soon)
     check("a token that cannot outlive a round holds the launch back", "shorter than a round" in (held or ""), True)
     check("a token that outlives a round launches", quota._claude_token_too_short(later), None)
@@ -170,14 +170,14 @@ try:
     )
     login(own, "OWN", refresh=None)  # someone else renews this source: the pacer cannot, so it does not hold back
     check("a source the pacer cannot renew is not held back", quota._claude_token_too_short(soon), None)
-    os.environ.pop("EPSILONERIDANI_AUTO_REFRESH")
+    os.environ.pop("PROCYON_AUTO_REFRESH")
 finally:
     for wid in wids:
         shutil.rmtree(tc.HERE / "state" / wid, ignore_errors=True)
 
 # --- the renewal skew -------------------------------------------------------------------------------
-probe = "from epsiloneridani_worker import quota as q; print(q.CLAUDE_REFRESH_SKEW_S, q.ROUND_TIMEOUT)"
-clean = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_REFRESH_SKEW_S", "EPSILONERIDANI_ROUND_TIMEOUT")}
+probe = "from procyon_worker import quota as q; print(q.CLAUDE_REFRESH_SKEW_S, q.ROUND_TIMEOUT)"
+clean = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_REFRESH_SKEW_S", "PROCYON_ROUND_TIMEOUT")}
 out = subprocess.run([sys.executable, "-c", probe], cwd=REPO, env=clean, capture_output=True, text=True).stdout.split()
 check("the default skew outlasts a whole round", [int(x) for x in out], [5400 + 1800, 5400])
 clean["CLAUDE_REFRESH_SKEW_S"] = "9000"
@@ -230,7 +230,7 @@ finally:
 # (or the worker's install), not their home or wherever the command happened to be started.
 tmp = Path(tempfile.mkdtemp())
 with_checkout, without = f"login-cwd-test-{os.getpid()}-a", f"login-cwd-test-{os.getpid()}-b"
-checkout = tc.HERE / "checkouts" / with_checkout / "EpsilonEridani"
+checkout = tc.HERE / "checkouts" / with_checkout / "Procyon"
 saved_which, saved_run, saved_cwd, saved_home = shutil.which, subprocess.run, os.getcwd(), os.environ.get("HOME")
 try:
     os.environ["HOME"] = str(tmp / "home")  # the sections above left $HOME on a deleted isolated home

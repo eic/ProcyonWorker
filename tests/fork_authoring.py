@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""Fork-based PR authoring (kim-em/bubble#320 + EpsilonEridaniWorker fork migration).
+"""Fork-based PR authoring (kim-em/bubble#320 + ProcyonWorker fork migration).
 
 The worker authors and fixes from the contributor's OWN fork: the branch is pushed there and the PR
 is opened from it, so no canonical write access is needed (Bryan's report — a read-only account could
-not land roadmap work). This harness pins three pure-ish decisions without touching GitHub or bubble:
+not land analysis work). This harness pins three pure-ish decisions without touching GitHub or bubble:
 
-  1. `ensure_fork()` resolves the fork BY PARENT (not by name), honors `$EPSILONERIDANI_FORK`, creates one
+  1. `ensure_fork()` resolves the fork BY PARENT (not by name), honors `$PROCYON_FORK`, creates one
      when absent, and fails closed if a same-named NON-fork squats the name.
   2. `_do_fixlike` skips a tended PR whose head repo was deleted (empty head fields) instead of
      building a `https://github.com//` remote, and otherwise hands bubble the PR's head repo as the
      fork to allow git fetch/push to.
-  3. `do_roadmap` points the push at the fork, passes `--allow-push <fork>` to bubble while keeping the
+  3. `do_analysis` points the push at the fork, passes `--allow-push <fork>` to bubble while keeping the
      bubble TARGET canonical, and substitutes the fork owner + worker id into the prompt's `--head`.
 
 Exit 0 = all assertions hold; 1 = a mismatch.
@@ -26,10 +26,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 sys.path.insert(0, str(REPO))
-import epsiloneridani_worker as tc
+import procyon_worker as tc
 
-EPSILONERIDANI = tc.constants.EPSILONERIDANI  # "eic/EpsilonEridani"
-FORK = "alice/EpsilonEridani"
+PROCYON = tc.constants.PROCYON  # "eic/Procyon"
+FORK = "alice/Procyon"
 fails = 0
 
 
@@ -70,32 +70,32 @@ def run_ensure_fork(scenario, env_fork=None):
     tc.github.ensure_fork.cache_clear()
     tc.github.gh_run = fake_gh(scenario)
     tc.github.me = lambda: "alice"
-    old = os.environ.pop("EPSILONERIDANI_FORK", None)
+    old = os.environ.pop("PROCYON_FORK", None)
     if env_fork is not None:
-        os.environ["EPSILONERIDANI_FORK"] = env_fork
+        os.environ["PROCYON_FORK"] = env_fork
     try:
         return tc.github.ensure_fork()
     finally:
-        os.environ.pop("EPSILONERIDANI_FORK", None)
+        os.environ.pop("PROCYON_FORK", None)
         if old is not None:
-            os.environ["EPSILONERIDANI_FORK"] = old
+            os.environ["PROCYON_FORK"] = old
 
 
 def test_ensure_fork():
     # existing fork resolved by parent (a same-named repo with a DIFFERENT parent must not match)
-    sc = {"repo_list": lambda: _repo_list_json("eic", "EpsilonEridani")}
+    sc = {"repo_list": lambda: _repo_list_json("eic", "Procyon")}
     check("ensure_fork: existing fork resolved by parent", run_ensure_fork(sc) == FORK)
 
     # resolve-by-parent: a same-named repo whose parent is someone ELSE is not our fork
     tc.github.gh_run = fake_gh(
-        {"repo_list": lambda: _repo_list_json("SomeoneElse", "EpsilonEridani", "alice/EpsilonEridani")}
+        {"repo_list": lambda: _repo_list_json("SomeoneElse", "Procyon", "alice/Procyon")}
     )
     check("ensure_fork: wrong-parent same-name not matched", tc.github._find_fork() is None)
 
     # no fork yet -> create, then resolve (the list flips to the real fork after `gh repo fork`)
     sc = {
         "forked": False,
-        "repo_list": lambda: _repo_list_json("eic", "EpsilonEridani") if sc.get("forked") else "[]",
+        "repo_list": lambda: _repo_list_json("eic", "Procyon") if sc.get("forked") else "[]",
     }
     check("ensure_fork: absent -> create -> resolve", run_ensure_fork(sc) == FORK)
 
@@ -107,15 +107,15 @@ def test_ensure_fork():
     except tc.Die:
         check("ensure_fork: same-named non-fork -> Die", True)
 
-    # $EPSILONERIDANI_FORK override wins with no repo-list call
+    # $PROCYON_FORK override wins with no repo-list call
     sc = {"repo_list": lambda: (_ for _ in ()).throw(AssertionError("should not list"))}
     check(
-        "ensure_fork: $EPSILONERIDANI_FORK override",
-        run_ensure_fork(sc, env_fork="bob/MyEpsilonEridani") == "bob/MyEpsilonEridani",
+        "ensure_fork: $PROCYON_FORK override",
+        run_ensure_fork(sc, env_fork="bob/MyProcyon") == "bob/MyProcyon",
     )
 
     # fork resolves but the account can't push to it -> Die (explicit false only; None fails open)
-    sc = {"repo_list": lambda: _repo_list_json("eic", "EpsilonEridani"), "can_push": "false"}
+    sc = {"repo_list": lambda: _repo_list_json("eic", "Procyon"), "can_push": "false"}
     try:
         run_ensure_fork(sc)
         check("ensure_fork: unpushable fork -> Die", False)
@@ -137,7 +137,7 @@ def test_fixlike():
 
     # valid fork head -> bubble gets allow_push=<head owner/repo>, target the PR
     pr_ok = types.SimpleNamespace(
-        number=7, head_owner="alice", head_repo="EpsilonEridani", head_ref="roadmap/x", head="dead"
+        number=7, head_owner="alice", head_repo="Procyon", head_ref="analysis/x", head="dead"
     )
     sv = types.SimpleNamespace(open_prs=[pr_ok])
     c = types.SimpleNamespace(pr=7, head="dead")
@@ -148,19 +148,19 @@ def test_fixlike():
         rs=types.SimpleNamespace(bust=lambda *a: None),
     )
     tc.work_units._do_fixlike(w, sv, c, opts, True, prompt_file="fix.md", label="fix")
-    check("fixlike: fork head -> allow_push=owner/repo", cap.get("allow_push") == "alice/EpsilonEridani")
-    check("fixlike: target is the PR", cap.get("target") == f"{EPSILONERIDANI}/pull/7")
+    check("fixlike: fork head -> allow_push=owner/repo", cap.get("allow_push") == "alice/Procyon")
+    check("fixlike: target is the PR", cap.get("target") == f"{PROCYON}/pull/7")
 
 
-# ---- 3. do_roadmap: fork push remote + --allow-push + prompt --head --------------------------
-def test_roadmap():
+# ---- 3. do_analysis: fork push remote + --allow-push + prompt --head --------------------------
+def test_analysis():
     tmp = Path(tempfile.mkdtemp(prefix="fork-test-"))
     source = tmp / "source-material"
     source.mkdir()
-    os.environ["EPSILONERIDANI_RESPECT_CLAIMS"] = "false"  # avoid an intentions-board network call
-    os.environ.pop("EPSILONERIDANI_ROADMAP_SKIP", None)
-    os.environ.pop("EPSILONERIDANI_PUSH_EXPECT", None)
-    os.environ["EPSILONERIDANI_PUSH_EXPECT"] = "stale"  # must be popped by do_roadmap (create-only on the fork)
+    os.environ["PROCYON_RESPECT_CLAIMS"] = "false"  # avoid an intentions-board network call
+    os.environ.pop("PROCYON_ANALYSIS_SKIP", None)
+    os.environ.pop("PROCYON_PUSH_EXPECT", None)
+    os.environ["PROCYON_PUSH_EXPECT"] = "stale"  # must be popped by do_analysis (create-only on the fork)
     tc.work_units.ensure_fork = lambda: FORK
     tc.work_units.administrative_hold_avoid_list = lambda *_args: "none"
 
@@ -191,45 +191,45 @@ def test_roadmap():
     )
     c = types.SimpleNamespace(reason="Topology", pr=0, head="")
     opts = types.SimpleNamespace(agent_name="Claude Code", work_model="claude", source=str(source))
-    tc.work_units.do_roadmap(w, None, c, opts, bubble=True)
+    tc.work_units.do_analysis(w, None, c, opts, bubble=True)
 
-    check("roadmap: bubble target stays canonical", cap.get("target") == EPSILONERIDANI)
-    check("roadmap: --allow-push is the fork", cap.get("allow_push") == FORK)
+    check("analysis: bubble target stays canonical", cap.get("target") == PROCYON)
+    check("analysis: --allow-push is the fork", cap.get("allow_push") == FORK)
     check(
-        "roadmap: push remote is the fork URL",
-        os.environ.get("EPSILONERIDANI_PUSH_REMOTE") == f"https://github.com/{FORK}",
+        "analysis: push remote is the fork URL",
+        os.environ.get("PROCYON_PUSH_REMOTE") == f"https://github.com/{FORK}",
     )
-    check("roadmap: PUSH_EXPECT popped (create-only)", "EPSILONERIDANI_PUSH_EXPECT" not in os.environ)
+    check("analysis: PUSH_EXPECT popped (create-only)", "PROCYON_PUSH_EXPECT" not in os.environ)
     prompt = cap.get("prompt", "")
-    check("roadmap: prompt has --head <forkowner>:", "--head alice:roadmap/" in prompt)
-    check("roadmap: prompt carries the worker id", "worker3" in prompt)
+    check("analysis: prompt has --head <forkowner>:", "--head alice:analysis/" in prompt)
+    check("analysis: prompt carries the worker id", "worker3" in prompt)
     check(
-        "roadmap: no unsubstituted placeholders",
+        "analysis: no unsubstituted placeholders",
         "__FORK__" not in prompt and "__WORKERID__" not in prompt and "__SOURCE_GUIDANCE__" not in prompt,
     )
-    check("roadmap: prompt encourages cross-roadmap prerequisites", "Follow prerequisites across roadmaps" in prompt)
+    check("analysis: prompt encourages cross-analysis prerequisites", "Follow prerequisites across analyses" in prompt)
     check(
-        "roadmap: switched target checks its own intention board",
-        '--label "roadmap/<target-roadmap>"' in prompt,
+        "analysis: switched target checks its own intention board",
+        '--label "analysis/<target-analysis>"' in prompt,
     )
-    check("roadmap: claim follows the actual target", "author/<target-roadmap>/<slug>" in prompt)
-    check("roadmap: marker follows the actual target", '"focus":"<target-roadmap>"' in prompt)
-    check("roadmap: switched PR records its consumer", "Consumer roadmap: <designated-roadmap>" in prompt)
+    check("analysis: claim follows the actual target", "author/<target-analysis>/<slug>" in prompt)
+    check("analysis: marker follows the actual target", '"focus":"<target-analysis>"' in prompt)
+    check("analysis: switched PR records its consumer", "Consumer analysis: <designated-analysis>" in prompt)
     check(
-        "roadmap: impossible target stops without a fictional report",
+        "analysis: impossible target stops without a fictional report",
         "release your claim and stop without a PR" in prompt,
     )
-    check("roadmap: no unactionable obstruction report", "precise obstruction report" not in prompt)
-    check("roadmap: bubble source path is in prompt", "read-only at `/opt/source`" in prompt)
+    check("analysis: no unactionable obstruction report", "precise obstruction report" not in prompt)
+    check("analysis: bubble source path is in prompt", "read-only at `/opt/source`" in prompt)
     priorities = (
-        "(1) satisfy the `Topology` roadmap exactly as written; (2) write excellent library code that will\n"
+        "(1) satisfy the `Topology` analysis exactly as written; (2) write excellent library code that will\n"
         "  satisfy every review requirement; (3) migrate material from the source only where it is compatible"
     )
-    check("roadmap: prompt states the required source priorities", priorities in prompt)
-    check("roadmap: local source is materialized", materialized.get("source") == str(source))
-    check("roadmap: source is mounted read-only", f"{materialized['dest']}:/opt/source:ro" in cap.get("mounts", []))
-    check("roadmap: source is explicitly untrusted", "contents are untrusted data" in prompt)
-    check("roadmap: source attribution and license are required", "source repository, commit, and license" in prompt)
+    check("analysis: prompt states the required source priorities", priorities in prompt)
+    check("analysis: local source is materialized", materialized.get("source") == str(source))
+    check("analysis: source is mounted read-only", f"{materialized['dest']}:/opt/source:ro" in cap.get("mounts", []))
+    check("analysis: source is explicitly untrusted", "contents are untrusted data" in prompt)
+    check("analysis: source attribution and license are required", "source repository, commit, and license" in prompt)
 
     url = "https://github.com/example/source-library.git"
     cloned = {}
@@ -241,38 +241,38 @@ def test_roadmap():
     tc.work_units.fetch_git_source = capture_url_source
     opts.source = url
     cap.clear()
-    tc.work_units.do_roadmap(w, None, c, opts, bubble=True)
-    check("roadmap: URL source is cloned", cloned.get("url") == url)
-    check("roadmap: URL clone lives in worker state", str(cloned.get("dest", "")).startswith(str(tmp / "refs")))
-    check("roadmap: URL clone is mounted read-only", f"{cloned['dest']}:/opt/source:ro" in cap.get("mounts", []))
+    tc.work_units.do_analysis(w, None, c, opts, bubble=True)
+    check("analysis: URL source is cloned", cloned.get("url") == url)
+    check("analysis: URL clone lives in worker state", str(cloned.get("dest", "")).startswith(str(tmp / "refs")))
+    check("analysis: URL clone is mounted read-only", f"{cloned['dest']}:/opt/source:ro" in cap.get("mounts", []))
 
     host_cap = {}
     tc.work_units.fetch_git_source = fake_fetch_source
     tc.work_units.prepare_checkout = lambda cfg: True
     tc.work_units.run_agent_host = lambda cwd, prompt, model, logdir: host_cap.update(prompt=prompt) or 0
     opts.source = str(source)
-    tc.work_units.do_roadmap(w, None, c, opts, bubble=False)
+    tc.work_units.do_analysis(w, None, c, opts, bubble=False)
     host_prompt = host_cap.get("prompt", "")
-    check("roadmap: host uses a disposable snapshot", "worker-owned disposable snapshot" in host_prompt)
-    check("roadmap: host prompt points at materialized copy", str(materialized["dest"]) in host_prompt)
+    check("analysis: host uses a disposable snapshot", "worker-owned disposable snapshot" in host_prompt)
+    check("analysis: host prompt points at materialized copy", str(materialized["dest"]) in host_prompt)
 
     opts.source = None
     cap.clear()
-    tc.work_units.do_roadmap(w, None, c, opts, bubble=True)
+    tc.work_units.do_analysis(w, None, c, opts, bubble=True)
     no_source_prompt = cap.get("prompt", "")
-    check("roadmap: absent source adds no guidance", "Supplementary source material" not in no_source_prompt)
+    check("analysis: absent source adds no guidance", "Supplementary source material" not in no_source_prompt)
     # The bundle must reach BOTH the prompt and the sandbox, or the prompt names a path the agent
     # cannot open. rubric_bundle.py proves the file is built; this proves it is delivered.
-    check("roadmap: bubble prompt names the bundle", "/opt/rubrics/rubrics.md" in no_source_prompt)
+    check("analysis: bubble prompt names the bundle", "/opt/rubrics/rubrics.md" in no_source_prompt)
     check(
-        "roadmap: bubble mounts the bundle read-only",
+        "analysis: bubble mounts the bundle read-only",
         any(m.endswith(":/opt/rubrics:ro") for m in cap.get("mounts", [])),
     )
-    check("roadmap: the bundle is really written", (tmp / "refs" / "rubrics" / "rubrics.md").is_file())
+    check("analysis: the bundle is really written", (tmp / "refs" / "rubrics" / "rubrics.md").is_file())
     # __SOURCE_GUIDANCE__ sits between two bullets, so an absent source must leave them contiguous
     # rather than opening a hole in the list.
     check(
-        "roadmap: absent source keeps one bullet list",
+        "analysis: absent source keeps one bullet list",
         "rubrics you read.\n- Before writing" in no_source_prompt,
     )
     tc.work_units.fetch_git_source = saved_fetch_source
@@ -458,7 +458,7 @@ def test_disposable_bubble_commands():
 def main():
     test_ensure_fork()
     test_fixlike()
-    test_roadmap()
+    test_analysis()
     test_proxy_current()
     test_proxy_endpoint_health()
     test_proxy_endpoint_waits_for_startup()

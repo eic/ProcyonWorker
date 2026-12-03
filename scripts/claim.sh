@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# claim.sh — optional, cooperative task de-contention for Tau Ceti agents.
+# claim.sh — optional, cooperative task de-contention for Procyon agents.
 #
-# A claim is a custom git ref `refs/epsiloneridani-claims/<key>` in the work repo, pointing at an orphan
+# A claim is a custom git ref `refs/procyon-claims/<key>` in the work repo, pointing at an orphan
 # commit whose message is a JSON lease {owner, expires_at, ...}. Acquire/renew/takeover/release are
 # all done with ONE atomic GitHub primitive — `git push --force-with-lease=<ref>:[<oid>]`:
 #   * expected EMPTY  → create-only (succeeds iff the ref does not exist)
@@ -23,23 +23,23 @@
 #   claim.sh list    [--full]              # list live claim refs (--full fetches each lease)
 #   claim.sh gc                            # CAS-delete expired claims
 #
-# acquire, renew, release and holds compare the lease owner with EPSILONERIDANI_WORKER_ID, so they
+# acquire, renew, release and holds compare the lease owner with PROCYON_WORKER_ID, so they
 # exit 2 when it is unset. A per-process default would make every invocation a different owner:
 # a claim taken by one call would read as "held by another" on the next.
 #
-# Env: CLAIM_REPO (default eic/EpsilonEridani), EPSILONERIDANI_WORKER_ID (required, see above),
+# Env: CLAIM_REPO (default eic/Procyon), PROCYON_WORKER_ID (required, see above),
 #      CLAIM_TTL (default 1500), CLAIM_GITDIR_BASE (per-repo scratch parent),
 #      CLAIM_GITDIR (explicit scratch object store override).
 set -uo pipefail
 
-REPO="${CLAIM_REPO:-eic/EpsilonEridani}"
+REPO="${CLAIM_REPO:-eic/Procyon}"
 URL="https://github.com/$REPO"
-WID="${EPSILONERIDANI_WORKER_ID:-}"
+WID="${PROCYON_WORKER_ID:-}"
 DEFAULT_TTL="${CLAIM_TTL:-1500}"
-GITDIR="${CLAIM_GITDIR:-${CLAIM_GITDIR_BASE:-$HOME/.cache/epsiloneridani-claims}/${REPO//\//__}.git}"
-NS="refs/epsiloneridani-claims"
-export GIT_AUTHOR_NAME="epsiloneridani-claim" GIT_AUTHOR_EMAIL="claim@epsiloneridani.invalid"
-export GIT_COMMITTER_NAME="epsiloneridani-claim" GIT_COMMITTER_EMAIL="claim@epsiloneridani.invalid"
+GITDIR="${CLAIM_GITDIR:-${CLAIM_GITDIR_BASE:-$HOME/.cache/procyon-claims}/${REPO//\//__}.git}"
+NS="refs/procyon-claims"
+export GIT_AUTHOR_NAME="procyon-claim" GIT_AUTHOR_EMAIL="claim@procyon.invalid"
+export GIT_COMMITTER_NAME="procyon-claim" GIT_COMMITTER_EMAIL="claim@procyon.invalid"
 
 now() { date +%s; }
 ref_of() { printf '%s/%s' "$NS" "$1"; }
@@ -81,7 +81,7 @@ build_oid() {
 # payload KEY EXPIRES — the lease JSON for a claim I'm taking now.
 payload() {
     local n; n=$(now)
-    jq -nc --arg s "epsiloneridani-claim/v1" --arg o "$WID" --arg h "$(hostname)" \
+    jq -nc --arg s "procyon-claim/v1" --arg o "$WID" --arg h "$(hostname)" \
         --argjson pid "$$" --argjson aq "$n" --argjson ex "$2" --arg res "$1" \
         --arg observed "${CLAIM_OBSERVED_OID:-}" \
         '{schema:$s, owner:$o, host:$h, pid:$pid, acquired_at:$aq, expires_at:$ex,
@@ -178,7 +178,7 @@ cmd="${1:-}"; shift || true
 case "$cmd" in
     acquire|renew|release|holds)
         [[ -n "$WID" ]] || {
-            echo "claim: EPSILONERIDANI_WORKER_ID is unset; set it to a stable owner id before running '$cmd'" >&2
+            echo "claim: PROCYON_WORKER_ID is unset; set it to a stable owner id before running '$cmd'" >&2
             exit 2
         };;
 esac

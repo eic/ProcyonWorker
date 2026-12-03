@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-import epsiloneridani_worker as tc
+import procyon_worker as tc
 
 
 def check(name, got, want):
@@ -31,15 +31,15 @@ checks = [
         ("rebase", "bump", "lint-repair", "progress", "fix-ci", "fix", "review"),
     ),
 ]
-if "EPSILONERIDANI_PROGRESS_GAP" not in os.environ:
+if "PROCYON_PROGRESS_GAP" not in os.environ:
     checks.append(check("default progress attempt gap is eight hours", tc.PROGRESS_ATTEMPT_GAP, 8 * 3600))
 
 progress_cmd = tc.progress_argv(Path("/worker-state"), "due")
 checks.append(
     check(
-        "progress tool runs epsiloneridani-progress directly",
+        "progress tool runs procyon-progress directly",
         progress_cmd[0],
-        "epsiloneridani-progress",
+        "procyon-progress",
     )
 )
 checks.append(check("progress tool still receives its command", progress_cmd[-1], "due"))
@@ -127,15 +127,15 @@ checks.append(check("lint-repair beats a due progress report", tc._next_auto_sta
 busy.rebaseable.actionable.append(candidate)
 checks.append(check("rebase remains first", tc._next_auto_stage(busy), "rebase"))
 
-# But with the queue empty it must be chosen ahead of roadmap authoring, or the open-ended fallback
+# But with the queue empty it must be chosen ahead of analysis authoring, or the open-ended fallback
 # (which always has work) would defer it for ever.
 quiet = tc.Survey(worker_id="test")
 quiet.progress.actionable.append(tc.Candidate(0, "", "due"))
-checks.append(check("progress beats roadmap authoring", tc._next_auto_stage(quiet), "progress"))
+checks.append(check("progress beats analysis authoring", tc._next_auto_stage(quiet), "progress"))
 
-# And when no report is due, the fallback is roadmap authoring as before.
+# And when no report is due, the fallback is analysis authoring as before.
 idle = tc.Survey(worker_id="test")
-checks.append(check("no report due falls back to roadmap", tc._next_auto_stage(idle), "roadmap"))
+checks.append(check("no report due falls back to analysis", tc._next_auto_stage(idle), "analysis"))
 
 sv.red_ci.actionable.append(candidate)
 checks.append(check("red CI beats review findings", tc._next_auto_stage(sv), "fix-ci"))

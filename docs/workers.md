@@ -11,19 +11,19 @@ Nothing needs to exist first. `workers add` creates the config, writes the
 definition, and starts a manager:
 
 ```bash
-epsiloneridani workers add                        # an enabled worker1, the whole cascade
-epsiloneridani workers add reviewer --only review # a focused, named worker
-epsiloneridani workers                            # desired and actual state
-epsiloneridani workers logs --follow reviewer     # its durable console log
+procyon workers add                        # an enabled worker1, the whole cascade
+procyon workers add reviewer --only review # a focused, named worker
+procyon workers                            # desired and actual state
+procyon workers logs --follow reviewer     # its durable console log
 ```
 
 Day-to-day controls:
 
 ```bash
-epsiloneridani workers disable reviewer   # persist desired stopped state
-epsiloneridani workers enable reviewer    # and start it again
-epsiloneridani workers restart reviewer   # without changing desired state
-epsiloneridani workers remove reviewer    # drop the definition and stop it
+procyon workers disable reviewer   # persist desired stopped state
+procyon workers enable reviewer    # and start it again
+procyon workers restart reviewer   # without changing desired state
+procyon workers remove reviewer    # drop the definition and stop it
 ```
 
 ## Editing the file directly
@@ -33,9 +33,9 @@ form, dropping comments and hand formatting. To keep those, or to set a field
 `add` does not cover, edit the file and apply it:
 
 ```bash
-epsiloneridani workers edit          # $VISUAL, else $EDITOR, else vi
-epsiloneridani workers apply --check # validate without reconciling
-epsiloneridani workers apply         # reconcile, starting a manager if needed
+procyon workers edit          # $VISUAL, else $EDITOR, else vi
+procyon workers apply --check # validate without reconciling
+procyon workers apply         # reconcile, starting a manager if needed
 ```
 
 `workers edit` does not start a manager on its own; `workers apply` is the
@@ -65,7 +65,7 @@ each cycle. If your edit does not validate, the manager keeps the last good
 generation, leaves running workers alone, and says so once:
 
 ```
-epsiloneridani workers: invalid configuration; keeping last good generation: ...
+procyon workers: invalid configuration; keeping last good generation: ...
 ```
 
 ## Where the config lives
@@ -74,15 +74,15 @@ The first of these that is set wins:
 
 | Source | Path |
 | --- | --- |
-| `epsiloneridani workers --config PATH` | exactly that file |
-| `$EPSILONERIDANI_WORKERS_CONFIG` | exactly that file |
-| `$EPSILONERIDANI_CONFIG_HOME` | `$EPSILONERIDANI_CONFIG_HOME/workers.toml` |
-| `$XDG_CONFIG_HOME` | `$XDG_CONFIG_HOME/epsiloneridani/workers.toml` |
-| macOS default | `~/Library/Application Support/epsiloneridani/workers.toml` |
-| otherwise | `~/.config/epsiloneridani/workers.toml` |
+| `procyon workers --config PATH` | exactly that file |
+| `$PROCYON_WORKERS_CONFIG` | exactly that file |
+| `$PROCYON_CONFIG_HOME` | `$PROCYON_CONFIG_HOME/workers.toml` |
+| `$XDG_CONFIG_HOME` | `$XDG_CONFIG_HOME/procyon/workers.toml` |
+| macOS default | `~/Library/Application Support/procyon/workers.toml` |
+| otherwise | `~/.config/procyon/workers.toml` |
 
-`--config` belongs to `epsiloneridani workers` itself, not to the action, so it goes
-before the action name: `epsiloneridani workers --config ./workers.toml apply`.
+`--config` belongs to `procyon workers` itself, not to the action, so it goes
+before the action name: `procyon workers --config ./workers.toml apply`.
 
 Writes take an `flock` on a sibling `workers.toml.lock`, then replace the file
 atomically, so concurrent CLI and dashboard mutations serialize instead of
@@ -100,15 +100,15 @@ other top-level key is an error, as is any unrecognized field inside a
 | `id` | string | required | `[a-z0-9-]+`, at most 40 characters; namespaces the worker's state, checkout, review store, and logs |
 | `enabled` | bool | `true` | Desired running state. `false` stops the worker without forgetting it |
 | `agent` | string | `"auto"` | `auto`, `codex`, `claude`, `kiro`, `deepseek`, or `minimax` |
-| `only` | string list | `[]` | Work phases: `rebase`, `bump`, `progress`, `fix-ci`, `fix`, `review`, `roadmap`, `lint-repair`. Empty means the whole cascade |
+| `only` | string list | `[]` | Work phases: `rebase`, `bump`, `progress`, `fix-ci`, `fix`, `review`, `analysis`, `lint-repair`. Empty means the whole cascade |
 | `sandbox` | string | `"host"` | `host` or `bubble`. Progress-report rounds always run on the host |
 | `ignore_quota` | bool | `false` | Skip soft pacing. Provider hard limits still apply; an `auto` worker cannot launch with this enabled |
 | `auto_refresh` | bool | `false` | Renew this worker's Claude access token when it expires, instead of parking until a human runs `claude`. Only safe when nothing else uses the same credential file — the refresh token is single-use, so pair it with `claude_config_dir`. See [quota and pacing](quota.md) |
-| `roadmap_only` | string | unset | The single roadmap area for roadmap rounds. `""` means all areas; unset means a fresh random area each round |
-| `roadmap_skip` | string list | `[]` | Roadmap areas to exclude. `roadmap_only` wins on overlap |
-| `roadmap_extra_identities` | string list | `[]` | Extra GitHub logins whose claimed intentions count as this worker's own |
+| `analysis_only` | string | unset | The single analysis area for analysis rounds. `""` means all areas; unset means a fresh random area each round |
+| `analysis_skip` | string list | `[]` | Analysis areas to exclude. `analysis_only` wins on overlap |
+| `analysis_extra_identities` | string list | `[]` | Extra GitHub logins whose claimed intentions count as this worker's own |
 | `respect_claims` | bool | `true` | Whether to avoid intentions others have claimed |
-| `source` | string | unset | Supplementary repository directory or URL. Requires `roadmap` in `only` and a non-empty `roadmap_only` |
+| `source` | string | unset | Supplementary repository directory or URL. Requires `analysis` in `only` and a non-empty `analysis_only` |
 | `author_model` | string | unset | Exact authoring model. Requires an `agent` other than `auto` |
 | `author_effort` | string | unset | Authoring reasoning effort for Codex, Claude, or Kiro. Requires an explicit `agent` |
 | `pace` | string | unset | Pacing curve as `time%:budget%` points, for example `0:10,50:70,90:90`; rejected by `apply --check` if malformed |
@@ -116,7 +116,7 @@ other top-level key is an error, as is any unrecognized field inside a
 | `isolate_home` | bool | `false` | Force credential isolation for the id `default`; every other id already enables it |
 | `claude_config_dir` | string | unset | This worker's **own** Claude login: a Claude config directory holding `.credentials.json`, used instead of the operator's `~/.claude`. Absolute, or starting with `~`. Create it with `workers login ID`. Not on macOS. See [one Claude login per worker](#one-claude-login-per-worker) |
 | `restart` | string | `"always"` | `always` after any exit, `on-failure` after a nonzero exit, or `never`; explicit restart and re-enable still work |
-| `env` | table of strings | `{}` | Extra environment for this worker's process tree, for settings with no flag of their own. Values must be quoted strings, names POSIX-portable, and the table at most 16 KB. The variables the worker sets itself (`EPSILONERIDANI_MANAGED`, `EPSILONERIDANI_LOG_FILE`, `EPSILONERIDANI_PARENT_PIPE_FD`, `EPSILONERIDANI_DATA_HOME`, and the runtime-status path) are rejected. **Not a secret store** — see below |
+| `env` | table of strings | `{}` | Extra environment for this worker's process tree, for settings with no flag of their own. Values must be quoted strings, names POSIX-portable, and the table at most 16 KB. The variables the worker sets itself (`PROCYON_MANAGED`, `PROCYON_LOG_FILE`, `PROCYON_PARENT_PIPE_FD`, `PROCYON_DATA_HOME`, and the runtime-status path) are rejected. **Not a secret store** — see below |
 
 The manager fingerprints each definition. It stops a worker when `enabled`
 becomes false. When any other field changes, it restarts that worker **after its
@@ -132,21 +132,21 @@ odd worker out is visible rather than mysterious.
 Put no secrets in it. The values are stored in plain `workers.toml`, and the
 whole worker definition is handed to its runner on a command line, where any
 process running as you can read it. Credentials belong in the provider
-mechanisms `epsiloneridani` already uses (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
+mechanisms `procyon` already uses (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
 `KIRO_API_KEY`), which keep them in files rather than argv. Status output prints
 only the variable names for the same reason.
 
 Every worker enables `LAKE_ARTIFACT_CACHE=1` and
 `LAKE_RESTORE_ARTIFACTS=1` by default. The second setting belongs with the first:
 with the artifact cache writable, Lake may keep a build product in its store
-instead of the build directory, and EpsilonEridani's audits (`lake exe axioms`, `lake
+instead of the build directory, and Procyon's audits (`lake exe axioms`, `lake
 exe module-system`) resolve `.olean`s through the Lean search path. Restoring the
 copy keeps them working, and measured on a 1500-declaration module, returning to
 a previously built state still fell from 4s of recompilation to 0s of restore.
 An explicit value in a worker's `env` table overrides either default.
 
 The trade is disk: old build generations remain in the store, and Lake supplies
-no selective eviction — `lake cache clean` empties it all or nothing. EpsilonEridani
+no selective eviction — `lake cache clean` empties it all or nothing. Procyon
 records the toolchain on canonical `main` for each worker and clears that
 worker's default Lake cache when the pin changes. The first observed pin only
 seeds the record; there is deliberately no size- or calendar-based cleanup. An
@@ -165,9 +165,9 @@ entry with `enabled = true`.
 | `--sandbox {host,bubble}` | `sandbox` |
 | `--ignore-quota` | `ignore_quota`; use with an explicit subscription agent |
 | `--auto-refresh` | `auto_refresh` |
-| `--roadmap-only AREA` | `roadmap_only` |
-| `--roadmap-skip AREAS` | `roadmap_skip`, as a comma-separated list |
-| `--source PATH_OR_URL` | `source`; also requires `roadmap` in `--only` and a non-empty `--roadmap-only` |
+| `--analysis-only AREA` | `analysis_only` |
+| `--analysis-skip AREAS` | `analysis_skip`, as a comma-separated list |
+| `--source PATH_OR_URL` | `source`; also requires `analysis` in `--only` and a non-empty `--analysis-only` |
 | `--author-model MODEL` | `author_model` |
 | `--author-effort EFFORT` | `author_effort`; Codex, Claude, or Kiro only |
 | `--pace CURVE` | `pace` |
@@ -175,7 +175,7 @@ entry with `enabled = true`.
 | `--isolate-home` | `isolate_home`; useful when the id is `default` |
 | `--claude-config-dir DIR` | `claude_config_dir` |
 
-`add` cannot set `roadmap_extra_identities`, `respect_claims`, or `restart`, and
+`add` cannot set `analysis_extra_identities`, `respect_claims`, or `restart`, and
 always writes `enabled = true`. Use `workers edit` for those.
 
 ## Actions
@@ -212,9 +212,9 @@ logout and comes back after a reboot, leave its workers running while the servic
 takes over the manager socket:
 
 ```bash
-epsiloneridani workers manager-stop --leave-workers
-epsiloneridani workers service install
-epsiloneridani workers service status
+procyon workers manager-stop --leave-workers
+procyon workers service install
+procyon workers service status
 ```
 
 Omit `manager-stop` when no detached manager is running. One runtime directory
@@ -254,11 +254,11 @@ quota, a GitHub reset, or the pause after a round) stops within a couple of
 seconds. The manager leaves a drained worker down until you `resume` it:
 
 ```bash
-epsiloneridani workers drain --all --wait      # every round in flight runs to completion
-systemctl --user stop epsiloneridani-workers   # nothing is running any more
+procyon workers drain --all --wait      # every round in flight runs to completion
+systemctl --user stop procyon-workers   # nothing is running any more
 # ... upgrade, edit the unit, reboot ...
-systemctl --user start epsiloneridani-workers
-epsiloneridani workers resume --all
+systemctl --user start procyon-workers
+procyon workers resume --all
 ```
 
 A drain is a file, `<id>.drain` beside the worker's status file in the state
@@ -289,7 +289,7 @@ A graceful restart uses the same between-rounds stop as `drain`. A worker that
 cannot honour it (one older than drain support, 0.9.0, or a hung loop) is stopped
 outright once the restart has waited `ROUND_TIMEOUT` plus ten minutes, and then
 restarted. So a rollout never stalls, and no healthy round is cut short, since
-every round ends within `ROUND_TIMEOUT`. `$EPSILONERIDANI_GRACEFUL_RESTART_TIMEOUT`
+every round ends within `ROUND_TIMEOUT`. `$PROCYON_GRACEFUL_RESTART_TIMEOUT`
 sets that wait in seconds.
 
 Settings in the service's own environment (a systemd drop-in, say) are not part
@@ -299,14 +299,14 @@ setting out gradually instead, put it in each worker's `env` table.
 
 ## Upgrading
 
-`workers status` and the dashboard check PyPI for a newer `epsiloneridani` at
+`workers status` and the dashboard check PyPI for a newer `procyon` at
 most once a day (a failed lookup is retried after six hours) and, when one is
 out, say so:
 
 ```text
-update:  epsiloneridani 0.17.0 is available (installed 0.16.0): upgrade with
-         `/path/to/python -m pip install -U epsiloneridani`, then
-         `epsiloneridani workers restart --all --after-round`
+update:  procyon 0.17.0 is available (installed 0.16.0): upgrade with
+         `/path/to/python -m pip install -U procyon`, then
+         `procyon workers restart --all --after-round`
 ```
 
 The command matches how this copy was installed: pip (including a VCS
@@ -314,7 +314,7 @@ install, which it moves onto the release), `uv tool upgrade`, or
 `pipx upgrade`. An editable checkout is told to update the checkout instead.
 Only final releases are suggested. Nothing is ever installed for you: an
 upgrade changes the code that decides when the workers spend, so it stays your
-call. `EPSILONERIDANI_NO_UPDATE_CHECK=1` turns the check off; a source tree
+call. `PROCYON_NO_UPDATE_CHECK=1` turns the check off; a source tree
 that is not installed (the Docker image) is never checked.
 
 Upgrading the package does not touch running workers: each keeps the code it
@@ -332,7 +332,7 @@ Every worker id namespaces its state, checkout, review store, logs, and Bubble
 home. Workers coordinate through GitHub rather than sharing local mutable state,
 so several workers can use one host without sharing a checkout. A maintenance
 branch claim lives in the PR head repository, where the worker that can update
-the branch can also maintain its lease; roadmap and progress claims use the
+the branch can also maintain its lease; analysis and progress claims use the
 canonical repository by default. Review markers, claims, and compare-and-swap
 push and PR helpers keep workers from overwriting one another when they select
 the same target.
@@ -381,37 +381,37 @@ without re-downloading them.
 ### Where `.lake` lives
 
 Each checkout's own `.lake` (its dependency checkouts and build outputs) is the
-largest thing a worker writes: a full EpsilonEridani build leaves a few hundred
+largest thing a worker writes: a full Procyon build leaves a few hundred
 thousand files there. By default it sits inside the checkout. On a cluster whose
 project filesystem limits the number of files per user, one new worker building
 there can exhaust the limit, after which every worker's writes fail with
-"Disk quota exceeded". Set `EPSILONERIDANI_LAKE_ROOT` (in the service
+"Disk quota exceeded". Set `PROCYON_LAKE_ROOT` (in the service
 environment, or per worker under `[workers.env]`) to a directory without that
 limit, such as node-local scratch:
 
 ```toml
 [workers.env]
-EPSILONERIDANI_LAKE_ROOT = "/scratch/me/epsiloneridani"
+PROCYON_LAKE_ROOT = "/scratch/me/procyon"
 ```
 
-Before each host round the worker makes `checkouts/<id>/EpsilonEridani/.lake` a
-symlink to `$EPSILONERIDANI_LAKE_ROOT/<id>/dot-lake`. That includes a worker's
+Before each host round the worker makes `checkouts/<id>/Procyon/.lake` a
+symlink to `$PROCYON_LAKE_ROOT/<id>/dot-lake`. That includes a worker's
 first round, before anything has been built. An existing real `.lake` is moved
 into an empty target once, so its builds are kept. If the target already has
 contents, the worker leaves both alone and fails the round with a message naming
 them. A `.lake` that already links somewhere else is left as it is, and nothing is created under the root for it. If someone deleted the target behind the link, it is recreated empty and Lake repopulates it on the next build.
 The worker also adds `/.lake` to the checkout's `.git/info/exclude`, because
-EpsilonEridani's `.gitignore` entry `/.lake/` does not match a symlink.
+Procyon's `.gitignore` entry `/.lake/` does not match a symlink.
 
 Each worker gets its own directory: a `.lake` cannot be shared, because
 checkouts on different PRs pin different dependency revisions and would
 overwrite each other's packages mid-build. The Mathlib download pool above is
-what workers share. A node-local root and an `EPSILONERIDANI_BUILD_PREFIX` that
+what workers share. A node-local root and an `PROCYON_BUILD_PREFIX` that
 runs builds on another node do not combine: the build node must see `.lake` at
 the same path.
 
 On macOS, `$HOME` stays unchanged because both Claude Code and GitHub CLI use the
-login Keychain. `epsiloneridani` redirects `$CLAUDE_CONFIG_DIR` and `$CODEX_HOME`, which
+login Keychain. `procyon` redirects `$CLAUDE_CONFIG_DIR` and `$CODEX_HOME`, which
 isolates Codex, but host workers still share the login user's Claude account.
 Bubble rounds copy that shared Claude credential into a private transient
 directory without modifying the Keychain. See [the sandbox notes](sandbox.md)
@@ -422,7 +422,7 @@ What an isolated worker inherits is the credential, not your configuration. Its
 the one `pi` skill the worker itself dispatches through, so a round behaves the
 same whoever ran it and your personal instructions cannot contradict the task
 prompt. Edit that generated `settings.json` in place to tune a worker; it is
-written once and never overwritten. `EPSILONERIDANI_INHERIT_CLAUDE_CONFIG=1` restores
+written once and never overwritten. `PROCYON_INHERIT_CLAUDE_CONFIG=1` restores
 the previous behaviour of sharing your own `CLAUDE.md`, settings, and skills,
 including on a worker already seeded the clean way; a `settings.json` you have
 edited is kept rather than replaced.
@@ -446,12 +446,12 @@ Giving each Claude worker its own login removes the sharing:
 id = "worker1"
 agent = "claude"
 auto_refresh = true
-claude_config_dir = "~/.config/epsiloneridani/claude/worker1"
+claude_config_dir = "~/.config/procyon/claude/worker1"
 ```
 
 ```console
-$ epsiloneridani workers login worker1    # opens claude; run /login, then /exit
-$ epsiloneridani workers restart worker1
+$ procyon workers login worker1    # opens claude; run /login, then /exit
+$ procyon workers restart worker1
 ```
 
 Each login is a separate OAuth grant on the same account, so the worker still
@@ -486,28 +486,28 @@ the config directory.
 | `<state>/logs/<id>/work-*.log` | Durable per-run console logs |
 | `<runtime>/manager.sock`, `w-<id>.sock` | Control sockets, mode 0600 |
 
-`<state>` is `$EPSILONERIDANI_WORKERS_STATE_DIR`, else `$XDG_STATE_HOME/epsiloneridani/workers`,
-else `~/Library/Application Support/epsiloneridani/state/workers` on macOS, else
-`~/.local/state/epsiloneridani/workers`. `<runtime>` is `$EPSILONERIDANI_RUNTIME_DIR`, else
-`$XDG_RUNTIME_DIR/epsiloneridani`, else `/tmp/epsiloneridani-$(id -u)`; it must be owned by you
+`<state>` is `$PROCYON_WORKERS_STATE_DIR`, else `$XDG_STATE_HOME/procyon/workers`,
+else `~/Library/Application Support/procyon/state/workers` on macOS, else
+`~/.local/state/procyon/workers`. `<runtime>` is `$PROCYON_RUNTIME_DIR`, else
+`$XDG_RUNTIME_DIR/procyon`, else `/tmp/procyon-$(id -u)`; it must be owned by you
 and inaccessible to other users, or the manager refuses to start.
 
 Each managed worker publishes a structured state such as `waiting-quota`,
 `surveying`, `running`, or `backoff`, along with its current phase and target and
-the path to its logfile. That is what `epsiloneridani workers status` and the
+the path to its logfile. That is what `procyon workers status` and the
 dashboard's workers view read.
 
 ### Several nodes, one shared home
 
 On a cluster, `<state>` is usually on a home filesystem that every node mounts, while
 `<runtime>` is per node. The status files therefore reach every node, but the
-control sockets do not. Seen from another node, `epsiloneridani workers status`
+control sockets do not. Seen from another node, `procyon workers status`
 shows
 `manager: running on <host> (heartbeat 3s ago; live details and control only there)`,
 and each worker as `(on <host>)` with the state it last reported. A heartbeat older
 than 30 seconds does not count, because its node may have gone down.
 
-The same heartbeat prevents a second manager. `epsiloneridani workers manager` refuses
+The same heartbeat prevents a second manager. `procyon workers manager` refuses
 to start while another node's manager is heartbeating. A command that would start one,
 such as `workers add` or `resume`, instead notes where the manager runs. That
 manager re-reads the shared `workers.toml` on every pass, so nothing needs
@@ -517,20 +517,20 @@ happen on its own node.
 
 ## tmux is a viewer, not the supervisor
 
-`epsiloneridani workers tmux` opens one dashboard window plus one log-following window
+`procyon workers tmux` opens one dashboard window plus one log-following window
 per enabled worker. Killing that session does not stop any worker, and running
 the command again rebuilds the view from the configuration and the durable logs.
 tmux is optional; workers run without it.
 
 ## Migrating from `workers.conf`
 
-`workers.conf` is a legacy line-oriented format: one `epsiloneridani work --loop`
+`workers.conf` is a legacy line-oriented format: one `procyon work --loop`
 command per line, each with an explicit `--worker-id`. It is only ever read by
 the one-shot import, which refuses to overwrite an existing `workers.toml`
 without `--force`:
 
 ```bash
-epsiloneridani workers import workers.conf
+procyon workers import workers.conf
 ```
 
 Anything the legacy parser does not recognize is an error naming the file, line,

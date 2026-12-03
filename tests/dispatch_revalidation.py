@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-import epsiloneridani_worker as tc
+import procyon_worker as tc
 
 wu = tc.work_units
 fails = 0
@@ -221,7 +221,7 @@ for provenance in ("stale", "fetch_failed"):
         )
 
 # --- stages that do not read review state are not charged for a re-read ---------------------------
-for stage in ("rebase", "fix-ci", "bump", "roadmap", "progress"):
+for stage in ("rebase", "fix-ci", "bump", "analysis", "progress"):
     rs = FakeRS()
     check(f"{stage} needs no re-read", (still(stage, rs), rs.busted), (True, []))
 

@@ -1,11 +1,11 @@
-You are addressing AI code review on pull request #__PR__ of eic/EpsilonEridani, an AIs-welcome Lean 4 library downstream of Mathlib. You are in a checkout of the repo, already on the PR's branch. Work autonomously to completion.
+You are addressing AI code review on pull request #__PR__ of eic/Procyon, an AIs-welcome Lean 4 library downstream of Mathlib. You are in a checkout of the repo, already on the PR's branch. Work autonomously to completion.
 
 ## Read the review
 __REVIEW_DIGEST__
 
 - The review is posted as a sticky scoreboard comment plus one thread per flagged rubric. The worker reproduced it above; read it on the PR too when you need a newer reply or the scoreboard itself:
-  - `gh pr view __PR__ --repo eic/EpsilonEridani --json comments`
-  - `gh api "/repos/eic/EpsilonEridani/pulls/__PR__/comments?per_page=100"` (the per-rubric review threads; each root carries a `<!--epsiloneridani-rubric:NAME-->` marker, and the finding text + suggested fix).
+  - `gh pr view __PR__ --repo eic/Procyon --json comments`
+  - `gh api "/repos/eic/Procyon/pulls/__PR__/comments?per_page=100"` (the per-rubric review threads; each root carries a `<!--procyon-rubric:NAME-->` marker, and the finding text + suggested fix).
 - The blocking rubrics are the ones marked ⛔ (block) or 🟡 (changes requested) on the scoreboard. The other rubrics are already ✅ approved — note which ones.
 
 ## Do not regress what is already green
@@ -18,13 +18,13 @@ The scoreboard shows several rubrics already approved (✅). A re-review re-runs
 For each finding, judge whether it is actually correct:
 - **If it is correct**, fix the code. Verify the fix empirically (does it build? does the claimed Mathlib lemma actually exist — `grep`/`#check`? does the suggested `@[simp]` lemma have a variable head, which the linter forbids?). Reviewers are sometimes confidently wrong; do not blindly comply.
 - **If it is wrong**, do NOT comply. Reply on that rubric's thread explaining why, with evidence (a synth-check, a Mathlib citation, a build error). Post the reply to the thread root:
-  `gh api -X POST "/repos/eic/EpsilonEridani/pulls/__PR__/comments/<ROOT_ID>/replies" -f body="..."`
+  `gh api -X POST "/repos/eic/Procyon/pulls/__PR__/comments/<ROOT_ID>/replies" -f body="..."`
   (A re-review reads these replies, so a well-evidenced contest can clear a wrong finding.)
 
 ## Rules of the repo (hard constraints)
-- Code goes under `EpsilonEridani/`. Do NOT edit the root `EpsilonEridani.lean`: it is intentionally empty, and the lakefile's glob (`EpsilonEridani.*`) builds every module under `EpsilonEridani/`, so there is no need to touch it (if a reviewer claims your API is not reachable from the root, the glob already covers it). Do NOT touch `Scripts/`, `.github/`, the lakefile (`lakefile.toml`/`lakefile.lean`), or the Lake pins (`lake-manifest.json`/`lean-toolchain`) — the lakefile is human-owned, and forward Mathlib/toolchain bumps are a separate dedicated flow; keep this PR to `EpsilonEridani/`.
-- Everything under `namespace EpsilonEridani`.
-- **Never write to the roadmaps.** Do not open a PR or an issue in `eic/EpsilonEridaniRoadmaps`; creating or changing a roadmap needs human attention. If a finding means the PR's target is not on any roadmap, say so in your report and stop.
+- Code goes under `Procyon/`. Do NOT edit the root `Procyon.lean`: it is intentionally empty, and the lakefile's glob (`Procyon.*`) builds every module under `Procyon/`, so there is no need to touch it (if a reviewer claims your API is not reachable from the root, the glob already covers it). Do NOT touch `Scripts/`, `.github/`, the lakefile (`lakefile.toml`/`lakefile.lean`), or the Lake pins (`lake-manifest.json`/`lean-toolchain`) — the lakefile is human-owned, and forward Mathlib/toolchain bumps are a separate dedicated flow; keep this PR to `Procyon/`.
+- Everything under `namespace Procyon`.
+- **Never write to the analyses.** Do not open a PR or an issue in `eic/ProcyonAnalyses`; creating or changing a analysis needs human attention. If a finding means the PR's target is not on any analysis, say so in your report and stop.
 - Must stay green AND axiom-clean: no `sorry`, no `native_decide`, no new axioms (allowlist: `propext`, `Classical.choice`, `Quot.sound`), no `maxHeartbeats` overrides, and **never silence a linter** (e.g. with `set_option ... false`) to force a change through — that is itself a reason to push back on the finding.
 
 ## Verify before pushing (all three MUST pass)
@@ -35,7 +35,7 @@ __BUILD__lake exe axioms
 ```
 Iterate until green. Never push red.__BUILD_NOTE__
 
-While iterating, rebuild only the modules you changed (`__BUILD__lake build EpsilonEridani.Some.Module`, plus anything downstream if you changed an API) and keep only the lines you need from each log, e.g. `... 2>&1 | grep -E 'error|✖' | head -40`: everything a command prints stays in your context, and is re-read, for the rest of the round. Run the full commands above once, at the end, before pushing.
+While iterating, rebuild only the modules you changed (`__BUILD__lake build Procyon.Some.Module`, plus anything downstream if you changed an API) and keep only the lines you need from each log, e.g. `... 2>&1 | grep -E 'error|✖' | head -40`: everything a command prints stays in your context, and is re-read, for the rest of the round. Run the full commands above once, at the end, before pushing.
 
 **Do this synchronously, in this one turn.** Run these commands in the FOREGROUND and wait for each to finish — do NOT background the build and then end your turn expecting to be resumed. You are running non-interactively; nothing will resume you, so a build left running in the background is abandoned and the round ends with nothing committed or pushed. Do not yield, stop, or end your turn until you have committed and pushed (below). Pushing is the only thing that preserves your work.
 __LOCAL_REVIEW__

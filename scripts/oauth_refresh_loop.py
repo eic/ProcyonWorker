@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Single-writer OAuth refresher for an unattended EpsilonEridani Docker worker.
+"""Single-writer OAuth refresher for an unattended Procyon Docker worker.
 
-The rotation itself lives in `epsiloneridani_worker.oauth`, shared with the pacer's own auto-refresh so
+The rotation itself lives in `procyon_worker.oauth`, shared with the pacer's own auto-refresh so
 there is exactly one implementation of single-use-token handling. This file is the daemon around it:
 the poll loop, the env-var knobs, and the back-off on a persistent failure.
 """
@@ -16,10 +16,10 @@ import threading
 from pathlib import Path
 
 try:
-    from epsiloneridani_worker import oauth
+    from procyon_worker import oauth
 except ModuleNotFoundError:  # installed standalone (Docker) — the checkout is the script's grandparent
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from epsiloneridani_worker import oauth
+    from procyon_worker import oauth
 
 
 def _positive_env(name: str, default: int) -> int:
@@ -40,13 +40,13 @@ def main() -> int:
 
     provider = oauth.provider(args.provider)
     try:
-        poll_seconds = _positive_env("EPSILONERIDANI_REFRESH_POLL_SECONDS", 60)
-        skew_seconds = _positive_env("EPSILONERIDANI_REFRESH_SKEW_SECONDS", 5400)
-        minimum_interval = _positive_env("EPSILONERIDANI_REFRESH_MIN_INTERVAL_SECONDS", 600)
-        maximum_backoff = _positive_env("EPSILONERIDANI_REFRESH_MAX_BACKOFF_SECONDS", 900)
+        poll_seconds = _positive_env("PROCYON_REFRESH_POLL_SECONDS", 60)
+        skew_seconds = _positive_env("PROCYON_REFRESH_SKEW_SECONDS", 5400)
+        minimum_interval = _positive_env("PROCYON_REFRESH_MIN_INTERVAL_SECONDS", 600)
+        maximum_backoff = _positive_env("PROCYON_REFRESH_MAX_BACKOFF_SECONDS", 900)
     except ValueError as error:
         parser.error(str(error))
-    run_once = os.environ.get("EPSILONERIDANI_REFRESH_ONCE") == "1"
+    run_once = os.environ.get("PROCYON_REFRESH_ONCE") == "1"
     stop = threading.Event()
     for number in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
         signal.signal(number, lambda _signum, _frame: stop.set())

@@ -13,9 +13,9 @@ unavailable — the rounds that would have renewed it never started. Properties 
   - attempts are rate-limited (GEMINI_RENEW_RETRY_S): a second 401 inside the interval runs no `agy`;
   - an `agy` that leaves the token unchanged reports gemini unavailable with the "could not be
     renewed" error, which the loop still recognises as a credential problem;
-  - $EPSILONERIDANI_GEMINI_NO_RENEW=1 turns renewal off entirely;
+  - $PROCYON_GEMINI_NO_RENEW=1 turns renewal off entirely;
   - only a caller about to act renews (renew=True, as the loop passes through Quota.choose): an
-    inspection read like `epsiloneridani status` reports the expired token and runs nothing.
+    inspection read like `procyon status` reports the expired token and runs nothing.
 
 Dependency-free; no network. `agy` is a stub script on PATH.
 """
@@ -32,7 +32,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-import epsiloneridani_worker as tc
+import procyon_worker as tc
 
 fails = 0
 
@@ -44,8 +44,8 @@ def check(name, got, want):
     fails += not ok
 
 
-os.environ["EPSILONERIDANI_PACE"] = "0:0,100:100"
-os.environ.pop("EPSILONERIDANI_GEMINI_NO_RENEW", None)
+os.environ["PROCYON_PACE"] = "0:0,100:100"
+os.environ.pop("PROCYON_GEMINI_NO_RENEW", None)
 os.environ.pop("GEMINI_API_KEY", None)
 
 # --- 1. expiry parsing ----------------------------------------------------------------------------
@@ -204,12 +204,12 @@ reset()
 write_token("old", -60)
 install_agy("new")
 seen, fake = endpoint({"new"})
-os.environ["EPSILONERIDANI_GEMINI_NO_RENEW"] = "1"
+os.environ["PROCYON_GEMINI_NO_RENEW"] = "1"
 try:
     with patch.object(tc.quota, "_http_post_json", side_effect=fake):
         p = quota().gemini(renew=True)
 finally:
-    os.environ.pop("EPSILONERIDANI_GEMINI_NO_RENEW", None)
+    os.environ.pop("PROCYON_GEMINI_NO_RENEW", None)
 check("opt-out: no agy run", agy_calls(), [])
 check("opt-out: gemini unavailable on the expired token", p.available, False)
 

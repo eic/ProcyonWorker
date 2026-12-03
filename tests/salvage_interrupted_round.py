@@ -26,7 +26,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import epsiloneridani_worker as tc  # noqa: E402
+import procyon_worker as tc  # noqa: E402
 
 salvage = tc.salvage
 fails = 0
@@ -55,7 +55,7 @@ GIT_ENV = {
     "GIT_COMMITTER_EMAIL": "t@t",
 }
 
-root = Path(tempfile.mkdtemp(prefix="epsiloneridani-salvage-"))
+root = Path(tempfile.mkdtemp(prefix="procyon-salvage-"))
 saved = {k: os.environ.get(k) for k in (salvage.SALVAGE_DIR_ENV, *GIT_ENV)}
 try:
     os.environ.update(GIT_ENV)
@@ -75,7 +75,7 @@ try:
     pr_head = git(seed, "rev-parse", "HEAD")
 
     def worker(name):
-        co = root / name / "EpsilonEridani"
+        co = root / name / "Procyon"
         subprocess.run(["git", "clone", "-q", str(origin), str(co)], check=True)
         state = root / name / "state"
         state.mkdir(parents=True)
@@ -92,9 +92,9 @@ try:
         git(cfg.checkout, "checkout", "-q", "-f", "-B", "main", "origin/main")
         git(cfg.checkout, "clean", "-fdxq", "-e", ".lake")
 
-    kw = {"owner": "eic", "repo": "EpsilonEridani", "pr": 7}
+    kw = {"owner": "eic", "repo": "Procyon", "pr": 7}
     w27, w28 = worker("worker27"), worker("worker28")
-    bundle = root / "salvage" / "eic__EpsilonEridani__7.bundle"
+    bundle = root / "salvage" / "eic__Procyon__7.bundle"
 
     print("1) a round that exited 0")
     base = take_pr(w27)
@@ -120,7 +120,7 @@ try:
     reset_like_next_round(w27)
     check("the work is bundled", bundle.exists(), True)
     check("the checkout is clean on main again", git(w27.checkout, "status", "--porcelain"), "")
-    meta = salvage._read_json(root / "salvage" / "eic__EpsilonEridani__7.json")
+    meta = salvage._read_json(root / "salvage" / "eic__Procyon__7.json")
     check("...recording the base", meta["base"], pr_head)
     check("...and that edits were included", meta["wip"], True)
 
@@ -180,11 +180,11 @@ try:
     (w27.checkout / ".lake" / "big.olean").write_text("build output")
     (w27.checkout / "C.lean").write_text("theorem d : True := trivial\n")
     reset_like_next_round(w27)
-    meta = salvage._read_json(root / "salvage" / "eic__EpsilonEridani__7.json")
+    meta = salvage._read_json(root / "salvage" / "eic__Procyon__7.json")
     files = git(w27.checkout, "ls-tree", "-r", "--name-only", meta["tip"]) if meta else ""
     check("the edit is kept", "C.lean" in files.split(), True)
     check("...without .lake", any(f.startswith(".lake/") for f in files.split()), False)
-    for f in (root / "salvage").glob("eic__EpsilonEridani__7.*"):
+    for f in (root / "salvage").glob("eic__Procyon__7.*"):
         f.unlink()
 
     print("5) a checkout no longer on the PR branch")
