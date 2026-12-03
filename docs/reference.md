@@ -203,8 +203,8 @@ Two limits. The worker does not renew the agent's claim, as it does its own: it
 lapses after the script's default lease of 25 minutes unless the agent renews
 it, and a round usually outlasts that, so the target marker in the pull request
 body and the scan of open pull requests remain what a second author is stopped
-by. And `scripts/claim.sh` run by hand, with no `CLAIM_REPO`, still defaults to
-the code repository.
+by. And `scripts/claim.sh` run by hand, with no `CLAIM_REPO`, writes to the
+shared claims repository, so it exits 2 for an account without push access there.
 
 Claims are cooperative and fail-open. Honouring one only avoids duplicate work;
 the guarantee that two workers cannot clobber each other's branch is the

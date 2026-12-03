@@ -27,12 +27,13 @@
 # exit 2 when it is unset. A per-process default would make every invocation a different owner:
 # a claim taken by one call would read as "held by another" on the next.
 #
-# Env: CLAIM_REPO (default eic/Procyon), PROCYON_WORKER_ID (required, see above),
+# Env: CLAIM_REPO (default eic/procyon-claims, the shared claims repository; the worker sets it to
+#      the repository it resolved), PROCYON_WORKER_ID (required, see above),
 #      CLAIM_TTL (default 1500), CLAIM_GITDIR_BASE (per-repo scratch parent),
 #      CLAIM_GITDIR (explicit scratch object store override).
 set -uo pipefail
 
-REPO="${CLAIM_REPO:-eic/Procyon}"
+REPO="${CLAIM_REPO:-eic/procyon-claims}"
 URL="https://github.com/$REPO"
 WID="${PROCYON_WORKER_ID:-}"
 DEFAULT_TTL="${CLAIM_TTL:-1500}"

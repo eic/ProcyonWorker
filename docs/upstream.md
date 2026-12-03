@@ -146,8 +146,9 @@ claims repository when the account can push there, else the operator's fork, and
 `CLAIM_REPO` unchanged. The change is one line in `do_analysis` and a sentence of the prompt;
 `tests/fork_authoring.py` holds it. Rounds on a PR branch are as upstream: nothing but the push
 arbiter's `PROCYON_CLAIM_REPO` is set there, and `tests/branch_claim_repo.py` still holds that.
-The worker does not renew the agent's claim, and `scripts/claim.sh` keeps its upstream default for a
-caller that sets nothing.
+The worker does not renew the agent's claim. `scripts/claim.sh`, for a caller that sets nothing,
+defaults to the shared claims repository rather than the code repository (upstream: the code
+repository), as `COORDINATION.md` Section 3 has it.
 
 ## The environment a round runs in
 
