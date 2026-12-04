@@ -1383,7 +1383,7 @@ def run_in_bubble(
     (rounddir / "prompt.txt").write_text(prompt)
     # Stage the write wrappers (contract §1/§4): mounted read-only at /opt/round and put on PATH inside
     # the container, so the agent's ONLY push path is the branch-CAS git-safe-push.
-    for f in ("git-safe-push", "gh-safe-pr-create", "claim.sh"):
+    for f in ("git-safe-push", "gh-safe-pr-create", "gh-safe-issue-create", "gh-safe-pr-blocked-on", "claim.sh"):
         shutil.copy(HERE / "scripts" / f, rounddir / f)
         os.chmod(rounddir / f, 0o755)
     if wm in OPENROUTER_MODELS:  # OpenRouter key has no proxy — stage it 0600, mounted read-only
@@ -1413,7 +1413,7 @@ def run_in_bubble(
     push_flags = ["--allow-push", allow_push] if allow_push else []
 
     # Push-arbiter env crossing into the container: /opt/round on PATH + the branch-CAS inputs the
-    # agent's git-safe-push / gh-safe-pr-create need. \$PATH stays literal so it expands to the
+    # agent's git-safe-push / gh-safe-pr-create need, and the tracker override of gh-safe-issue-create. \$PATH stays literal so it expands to the
     # CONTAINER PATH inside bubble's bash -lc. We do NOT forward PROCYON_CLAIM_* (the claim+heartbeat
     # are host-side; the branch CAS is the [HARD] guarantee and needs no in-container claim).
     tcenv = "env PATH=/opt/round:$PATH"
@@ -1423,6 +1423,7 @@ def run_in_bubble(
         "PROCYON_PUSH_REMOTE",
         "PROCYON_TARGET_MARKER",
         "PROCYON_REQUIRE_TARGET_MARKER",
+        "PROCYON_TRACKER_REPO",
     ):
         val = os.environ.get(var)
         if val:

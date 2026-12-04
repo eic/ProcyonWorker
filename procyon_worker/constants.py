@@ -22,6 +22,11 @@ REVIEW = "eic/ProcyonReview"
 # github.claims_repo.
 CLAIMS = "eic/procyon-claims"
 
+# Where a round files what its pull request cannot resolve (a gap in a plan, a capability the shared
+# EIC software lacks, a dataset, the environment, a human-owned part of Procyon), and where a PR's
+# `procyon-blocked-on` marker points. `$PROCYON_TRACKER_REPO` overrides it; see github.tracker_repo.
+TRACKER = "eic/ProcyonTracker"
+
 
 # Per-PR budgets (a PR can never churn forever).
 MAX_FIX_ATTEMPTS = 3  # per-head: stop re-running the fixer on a commit it can't change (a stuck

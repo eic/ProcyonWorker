@@ -36,7 +36,7 @@ from .constants import (
     REVIEW_DAILY_CAP,
     STATUS_LABELS,
 )
-from .github import GitHub, GitHubError, _parse_iso8601, can_push, me
+from .github import GitHub, GitHubError, _parse_iso8601, can_push, me, tracker_repo
 from .plans_pin import bump_decision
 from .review_state import Meta, ReviewState
 
@@ -138,6 +138,13 @@ TARGET_MARKER_RE = re.compile(r"<!--procyon-target:v1 (\{[^}]*\})-->")
 
 TARGET_ID_RE = re.compile(r'"id"\s*:\s*"([^"]+)"')
 
+# A PR description says with this marker that its open review findings wait on an issue of the
+# tracker (README of the tracker repository): `<!--procyon-blocked-on:v1 {"issue":"<owner>/<repo>#<n>"}-->`.
+BLOCKED_ON_RE = re.compile(r"<!--procyon-blocked-on:v1 (\{[^}]*\})-->")
+_ISSUE_REF_RE = re.compile(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#([1-9][0-9]*)")
+# Who, besides a PR's author, a review finding can need (the `needs` map of the scoreboard meta).
+NON_AUTHOR_OWNERS = ("plan", "stack", "input", "environment", "framework")
+
 # The standalone attribution line every PR description carries (AGENTS.md of the code repository):
 # `Analysis: <Area>/<AnalysisName>`, or `Analysis: none` for work that serves no single plan.
 ANALYSIS_LINE_RE = re.compile(r"^[ \t]*Analysis:[ \t]*(\S+)[ \t]*\r?$", re.M)
@@ -163,6 +170,68 @@ def target_marker_focuses(body: str) -> tuple[str, ...]:
         if area:
             focuses.add(area)
     return tuple(sorted(focuses))
+
+
+def blocked_on_refs(body: str) -> tuple[tuple[str, int], ...]:
+    """The issues a PR body's blocked-on markers name, as (repository, number), in order, once each."""
+    refs: list[tuple[str, int]] = []
+    for match in BLOCKED_ON_RE.finditer(body or ""):
+        try:
+            issue = json.loads(match.group(1)).get("issue")
+        except (AttributeError, ValueError):
+            continue
+        ref = _ISSUE_REF_RE.fullmatch(issue) if isinstance(issue, str) else None
+        if ref and (ref.group(1), int(ref.group(2))) not in refs:
+            refs.append((ref.group(1), int(ref.group(2))))
+    return tuple(refs)
+
+
+def findings_need(meta: Meta) -> list[str]:
+    """Whom the open findings need, when none of them is the author's to fix: the owners other than
+    `author` that the scoreboard's `needs` map names, provided EVERY rubric holding an adverse verdict
+    has an entry and no entry names the author. Otherwise [] — an author-owned finding, or a rubric
+    that names no owner (an older engine, a verdict without findings), keeps the PR the author's."""
+    states = meta.data.get("states") or {}
+    needs = meta.data.get("needs") or {}
+    adverse = [r for r, v in states.items() if v in ("blocking_request", "blocking_block")]
+    if not adverse or not isinstance(needs, dict):
+        return []
+    owners: set[str] = set()
+    for rubric in adverse:
+        named = needs.get(rubric)
+        if not isinstance(named, list) or not named or not set(named) <= set(NON_AUTHOR_OWNERS):
+            return []
+        owners.update(named)
+    return [owner for owner in NON_AUTHOR_OWNERS if owner in owners]
+
+
+def parked_reason(gh: GitHub, blocked_on: tuple[tuple[str, int], ...], meta: Meta) -> str:
+    """Why a fix round would be wasted on this PR, or "" when one is not.
+
+    A PR is parked when none of its open findings is its author's to fix (findings_need) AND its
+    description links an open issue of the tracker for them. Both halves matter: the first comes from
+    the reviewers, so an author cannot park a PR by filing an issue; the second means the matter is
+    filed, so a PR with nothing filed yet still gets the one round that files it. A closed issue
+    unparks the PR: either the fix is active, and the next head will say so, or it was declined, and
+    the author has to act after all. An issue that cannot be read parks it for this round only."""
+    owners = findings_need(meta)
+    tracker = tracker_repo().lower()
+    refs = [(repo, number) for repo, number in blocked_on if repo.lower() == tracker]
+    if not owners or not refs:
+        return ""
+    still_open = []
+    for repo, number in refs:
+        state = gh.issue_state(repo, number)
+        if state is None:
+            return f"could not read {repo}#{number}, which this PR says it is blocked on — will retry next round"
+        if state == "open":
+            still_open.append(f"{repo}#{number}")
+    if not still_open:
+        return ""
+    return (
+        f"every open finding needs {', '.join(owners)}, not the author; blocked on {', '.join(still_open)}"
+        " — parked until the head changes or the issue closes"
+    )
 
 
 def analysis_line_area(body: str) -> str | None:
@@ -199,6 +268,8 @@ class PRInfo:
     # The area its `Analysis:` line declares: "" for `Analysis: none`, None when the body has no
     # readable line (see analysis_line_area).
     analysis_area: str | None = None
+    # The issues its description says it is blocked on (blocked_on_refs): (repository, number).
+    blocked_on: tuple[tuple[str, int], ...] = ()
     labels: tuple[str, ...] = ()  # label names carried by the PR (the status pipeline)
     # When the last gating check of THIS head completed (epoch seconds), i.e. the instant the PR
     # became reviewable — so "awaiting review since" is exactly this, and a new push resets it with
@@ -222,6 +293,7 @@ class PRInfo:
             title=d.get("title", ""),
             target_focuses=target_marker_focuses(body),
             analysis_area=analysis_line_area(body),
+            blocked_on=blocked_on_refs(body),
             head_oid=d.get("headRefOid", ""),
             head_ref=d.get("headRefName", ""),
             head_owner=head_owner,
@@ -495,6 +567,7 @@ def fix_disposition(
     per_head: int,
     *,
     pending_contest: bool = False,
+    parked: str = "",
 ) -> tuple[str, str]:
     """Classify a tended PR for the `fix` stage from its scoreboard meta. Returns (disposition, reason):
 
@@ -502,8 +575,8 @@ def fix_disposition(
       'exhausted'  — blocking at head, but the per-head fixer budget is spent (reason names the count)
       'waiting'    — not actionable now; reason explains why (awaiting first review, head moved,
                      reviews all green, blocking rubrics errored/never run with no findings, a pending
-                     contest, or a transient fetch failure) so a fix-focused worker can say whether
-                     to wait for reviews, re-push, or stop
+                     contest, findings that wait on a tracker issue (`parked`), or a transient fetch
+                     failure) so a fix-focused worker can say whether to wait for reviews, re-push, or stop
       'skip'       — nothing worth a status line (a red PR awaiting CI, not review)
 
     `blocking` is rs.ledger_blocking(pr, head) — the same authority CI's close reads — passed in so this
@@ -555,6 +628,11 @@ def fix_disposition(
         # review adjudicates that reply, the durable scoreboard remains blocking at the same head;
         # scheduling another fixer would only burn the per-head budget on the identical finding.
         return ("waiting", "author contest awaiting re-review")
+    if parked:
+        # None of the open findings is the author's to fix, and the matter is filed (parked_reason).
+        # A fixer can change neither the plan nor the stack; sending one burns the per-head budget and
+        # invites it to resolve the open question itself, which is the one thing it must not do.
+        return ("waiting", parked)
     if per_head >= MAX_FIX_ATTEMPTS:
         return (
             "exhausted",
@@ -736,6 +814,9 @@ def survey(cfg: Config, gh: GitHub, rs: ReviewState, counters: Counters, *, deep
                 through = meta.data.get("replies_through")
                 through = through if isinstance(through, int) else 0
                 pending_contest = bool(reply and reply["id"] > through)
+            parked = ""
+            if blocking and str(meta.data.get("head_sha") or "") == p.head_oid:
+                parked = parked_reason(gh, p.blocked_on, meta)
             disp, why = fix_disposition(
                 meta,
                 p.head_oid,
@@ -743,6 +824,7 @@ def survey(cfg: Config, gh: GitHub, rs: ReviewState, counters: Counters, *, deep
                 blocking,
                 per_head,
                 pending_contest=pending_contest,
+                parked=parked,
             )
             if disp == "skip":
                 continue

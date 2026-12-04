@@ -56,6 +56,7 @@ RUN_STDLIB=(
   contest_claim.py
   dispatch_revalidation.py
   fix_diagnostic.py
+  fix_parking.py
   fork_authoring.py
   github_failure_reason.py
   github_ratelimit.py
@@ -122,6 +123,7 @@ RUN_STDLIB=(
   status_dead_runner.py
   status_labels.py
   tend_bot_permissions.py
+  tracker_issue_guard.py
   worker_claude_config.py
   worker_id_padding.py
   worker_manager.py

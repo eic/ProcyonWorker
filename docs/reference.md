@@ -144,6 +144,15 @@ a human. The branch is `bump-plans/<first 12 characters of the new commit>-<work
   that carries both fields.
 - **The review.** The newest comment carrying `<!--procyon-scoreboard-->`,
   whoever posted it, and the JSON in its `<!--procyon-meta:v1 ...-->` block.
+  Its `needs` field, when present, names per rubric who can act on the open
+  findings (`author`, `plan`, `stack`, `input`, `environment`, `framework`).
+- **Tracker links.** Every
+  `<!--procyon-blocked-on:v1 {"issue":"eic/ProcyonTracker#<n>"}-->` marker in the
+  description. When every rubric with an adverse verdict needs someone other
+  than the author and one of the linked issues is open, the fix stage leaves the
+  PR alone until its head changes or the issue closes. An agent adds the marker
+  with `scripts/gh-safe-pr-blocked-on`, and files the issue with
+  `scripts/gh-safe-issue-create`, which writes to the tracker only.
 - **Status labels.** The dashboard counts the labels `awaiting-CI`,
   `awaiting-review`, `review-in-progress`, `ci-failed`, `awaiting-author` and
   `ready-to-merge`. Nothing in Procyon applies them today, so every PR shows as
@@ -399,6 +408,7 @@ Flags win over these. Most are tuning knobs with sane defaults.
 | `PROCYON_REVIEW_ENGINE_DIR` | — | Use a local `procyon-review` checkout instead of fetching the engine from `eic/ProcyonReview`. |
 | `PROCYON_CONTAINER_RUNTIME`, `PROCYON_APPTAINER_CACHEDIR`, `PROCYON_SNAKEMAKE_PROFILE`, `PROCYON_SLURM_ACCOUNT`, `PROCYON_SLURM_PARTITION`, `PROCYON_IMAGE_SOURCE` | _(unset)_ | How an analysis runs; see [where analyses run](#where-analyses-run). |
 | `PROCYON_PLANS_PIN_TTL` | `600` | How long the survey reuses its reading of the plans pin (seconds); see [the plans pin](#the-plans-pin). |
+| `PROCYON_TRACKER_REPO` | `eic/ProcyonTracker` | The repository agents file tracked issues in, and whose open issues park a fix round. |
 | `PROCYON_OPEN_PR_PAGE` | `100` | Pull requests per page of the open-PR query. That query asks for each head's checks; lower this if GitHub rejects it as too costly. |
 | `PROCYON_SANDBOX` | _(unset)_ | Upstream's switch for the Bubble sandbox. `bubble` is refused, like `--bubble`. |
 | `PROCYON_POLL` | `300` | Seconds between quota checks while the loop waits. |

@@ -36,7 +36,7 @@ import procyon_worker as tc
 fill_prompt = tc.agents.fill_prompt
 wrapper_bin = tc.agents.wrapper_bin
 PROMPTS = tc.paths.HERE / "prompts"
-WRAPPERS = ("git-safe-push", "gh-safe-pr-create", "claim.sh")
+WRAPPERS = ("git-safe-push", "gh-safe-pr-create", "gh-safe-issue-create", "gh-safe-pr-blocked-on", "claim.sh")
 
 # The keys each call site passes, so a prompt that grows a placeholder without a substitution fails
 # here rather than reaching an agent. Mirrors work_units._do_fixlike / do_bump_open / do_analysis.

@@ -178,6 +178,39 @@ the code repository's layout check fails until that is done. Noticing that a sta
 available is not the worker's job either: the code repository's weekly `stack` workflow does
 that, and reports to humans.
 
+### The tracker
+
+Upstream has no counterpart: a formal proof either compiles or it does not, and what a pull request
+cannot settle is a roadmap matter. An analysis PR can meet something it may not resolve: a gap in
+a plan, a capability the shared EIC software lacks, a dataset, the environment, a human-owned part
+of Procyon. Such a matter is filed as an issue in the tracker repository (`eic/ProcyonTracker`,
+`$PROCYON_TRACKER_REPO`), whose README defines the classes, the marker and the sections.
+
+- **Filing.** `scripts/gh-safe-issue-create` is the only way a round files an issue, and the
+  tracker is the only place: it refuses any other repository, a body without the
+  `<!--procyon-tracker:v1 {"class":…,"analysis":…,"target":…,"key":…}-->` marker or one of the six
+  sections, and any `gh` flag but the title and the body (no label, no assignee: triage is a
+  human's). A matter with the same class, analysis, target and key is filed once; open issues on
+  the same target under another key are listed, and filing beside them takes `--new`.
+- **Linking.** `scripts/gh-safe-pr-blocked-on <pr> <issue>` appends
+  `<!--procyon-blocked-on:v1 {"issue":"eic/ProcyonTracker#<n>"}-->` to the PR description, for an
+  open issue of the tracker only. It lifts no finding and the PR still cannot merge.
+- **Parking.** The review engine names, per finding, who can act on it; the scoreboard meta carries
+  that per rubric as `needs`. The fix stage skips a PR when every rubric with an adverse verdict
+  names only owners other than the author **and** the description links an open tracker issue.
+  The first condition is the reviewers' word, so an author cannot park its own PR by filing an
+  issue; the second leaves an unfiled matter the one fix round that files it. A new head, a
+  re-review that gives the author something to do, or the issue closing ends the parking. An
+  issue that cannot be read (the tracker is private to this account, or GitHub failed) parks the
+  PR for that round only. A parked PR is reported as waiting, and spends none of the per-head fix
+  budget.
+
+The fix, fix-ci, bump and authoring prompts carry both commands. A declared stack gap is filed
+too (class `stack`, key the gap's id), with the draft `scripts/stack_request.py` of the code
+repository prints; the request to the upstream project remains a human's. The worker never
+labels, closes or edits an issue. `tests/tracker_issue_guard.py` and `tests/fix_parking.py` hold
+all of this.
+
 ## The environment a round runs in
 
 The upstream worker needs `elan` and `lake` on the host and maintains Lake build caches. None of

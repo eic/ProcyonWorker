@@ -84,6 +84,7 @@ from .survey import (
     Counters,
     Survey,
     fix_disposition,
+    parked_reason,
     prioritize_review_candidates,
     spread_candidates,
     survey,
@@ -674,6 +675,9 @@ def _still_actionable(stage: str, w: Worker, sv: Survey, c: Candidate) -> bool:
             through = meta.data.get("replies_through")
             through = through if isinstance(through, int) else 0
             pending_contest = bool(reply and reply["id"] > through)
+        parked = ""
+        if blocking and str(meta.data.get("head_sha") or "") == c.head:
+            parked = parked_reason(w.gh, p.blocked_on, meta)
         disp, why = fix_disposition(
             meta,
             c.head,
@@ -681,6 +685,7 @@ def _still_actionable(stage: str, w: Worker, sv: Survey, c: Candidate) -> bool:
             blocking,
             w.counters.read(f"fix-{c.pr}-{c.head[:12]}"),
             pending_contest=pending_contest,
+            parked=parked,
         )
         if disp != "actionable":
             log(f"  fix #{c.pr}: not actionable on a fresh read ({why or disp}) — skipping")

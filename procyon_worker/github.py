@@ -26,6 +26,7 @@ from .constants import (
     OPEN_PR_MAX_PAGES,
     OPEN_PR_PAGE,
     PROCYON,
+    TRACKER,
 )
 from .review_diagnostics import public_diagnostic_quality
 
@@ -49,6 +50,12 @@ def can_push(repo: str) -> bool | None:
         return None
     out = (r.stdout or "").strip()
     return True if out == "true" else False if out == "false" else None
+
+
+def tracker_repo() -> str:
+    """The repository of tracked issues: TRACKER, or `$PROCYON_TRACKER_REPO` verbatim. The wrappers
+    `gh-safe-issue-create` and `gh-safe-pr-blocked-on` read the same variable."""
+    return os.environ.get("PROCYON_TRACKER_REPO", "").strip() or TRACKER
 
 
 def claims_repo() -> str:
@@ -551,6 +558,15 @@ class GitHub:
         if p.returncode != 0:
             raise GitHubError(f"gh issue list failed: {p.stderr.strip()}")
         return json.loads(p.stdout or "[]")
+
+    def issue_state(self, repo: str, number: int) -> str | None:
+        """`open` or `closed` for an issue of any repository this account can read; None when it
+        cannot be read (no access, no such issue, a failed call) or is a pull request."""
+        p = self._gh(["api", f"repos/{repo}/issues/{number}", "--jq", "[.state, (.pull_request != null)] | @tsv"])
+        if p.returncode != 0:
+            return None
+        state, _, is_pr = (p.stdout or "").strip().partition("\t")
+        return state if state in ("open", "closed") and is_pr == "false" else None
 
     def pr_view(self, pr: int, fields: list[str]) -> dict | None:
         p = self._gh(["pr", "view", str(pr), "--repo", self.repo, "--json", ",".join(fields)])
