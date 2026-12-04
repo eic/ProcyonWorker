@@ -24,7 +24,7 @@ git -C plans diff --stat __PINNED__ __TARGET__ -- ProcyonAnalyses
   "__BIN__/gh-safe-issue-create" --title "[<class>] <the matter in one line>" --body-file <file>
   ```
   It prints the issue's URL. If it lists open issues instead (exit status 3), read them: where one is the same matter, add your evidence there (`gh issue comment <n> --repo eic/ProcyonTracker --body-file <file>`) and use its number; only if yours is a different matter, run the command again with `--new`. File at most two issues in a round. A `plan` issue asks a question: list the options, recommend none on the strength of a result, and under "What has been seen" state every table, count and event that you or this PR have already looked at and that bears on the answer. Never label, close or edit an issue; never file in `eic/ProcyonAnalyses`, in `eic/Procyon`, or in an upstream project.
-  Where the PR you open waits on such an issue, put the line `<!--procyon-blocked-on:v1 {"issue":"eic/ProcyonTracker#<n>"}-->` in its body.
+  Where the PR you open waits on such an issue, put the line `<!--procyon-blocked-on:v1 {"issue":"eic/ProcyonTracker#<n>"}-->` in its body. Where the PR you open itself makes the fix of an open tracker issue (for example a corrected dataset manifest for an `input` issue), put the line `<!--procyon-fixes:v1 {"issue":"eic/ProcyonTracker#<n>"}-->` in its body instead; the tracker records the stage when the PR merges. Never both markers for one issue, never `procyon-fixes` for an issue the PR only waits on or works around, and never a closing keyword: closing is a human's.
 - If no implemented analysis's plan changed, the PR is the one-line change to `plans.lock`. That is a complete and useful PR.
 
 ## Hard rules of the repo

@@ -205,6 +205,12 @@ of Procyon. Such a matter is filed as an issue in the tracker repository (`eic/P
   PR for that round only. A parked PR is reported as waiting, and spends none of the per-head fix
   budget.
 
+- **Fixing.** A PR that itself makes the fix of an issue carries
+  `<!--procyon-fixes:v1 {"issue":"eic/ProcyonTracker#<n>"}-->`; the tracker's own `advance`
+  workflow reads it from merged PRs of the Procyon repositories and labels the issue. The worker
+  does not read it. The authoring and bump prompts name it; most fixes (a plan amendment, a
+  framework change) are a human's PR, which carries it too.
+
 The fix, fix-ci, bump and authoring prompts carry both commands. A declared stack gap is filed
 too (class `stack`, key the gap's id), with the draft `scripts/stack_request.py` of the code
 repository prints; the request to the upstream project remains a human's. The worker never
